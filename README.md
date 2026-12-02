@@ -229,18 +229,6 @@ review the changeset:
 dagger call -m .dagger/modules/dev update-codegen-tests
 ```
 
-Check the SDK against the shared contract suite:
-
-```sh
-dagger -m github.com/dagger/sdk-sdk -W . check
-```
-
-> **Note:** `sdk-sdk` has not been updated for the CLI 1.0 SDK-module interface. It still
-> checks the superseded `initModule` + `@generate` contract against a pinned v1.0.0-beta.10
-> CLI, and one of its assertions — that an SDK never writes `dagger-module.toml` — is the
-> opposite of what `generateScope` is now required to do. The suite does not pass against
-> this SDK until it is ported upstream.
-
 `sdk/`'s test suite is hermetic by default; tests that need a live engine are tagged
 `:integration` and run with `mix test --include integration`.
 

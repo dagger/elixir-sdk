@@ -14,9 +14,6 @@ source = ".dagger/modules/dev"
 [modules.codegen]
 source = "codegen"
 
-[modules.sdk-sdk]
-source = "github.com/dagger/sdk-sdk"
-
 [sdks.elixir]
 module = "elixir-sdk"
 

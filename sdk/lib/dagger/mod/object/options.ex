@@ -5,7 +5,7 @@ defmodule Dagger.Mod.Object.Options do
   # given to `Dagger.Mod.Object.defn/3` and `Dagger.Mod.Object.defn/4`.
   #
   # The flag and the options are separate arguments - `defn hello() ::
-  # Dagger.Container.t(), :check, cache: {:ttl, "30s"}` - so the grammar
+  # Dagger.Void.t(), :check, cache: {:ttl, "30s"}` - so the grammar
   # itself allows only one flag. Returns a keyword list with every key filled
   # in. Every value is an AST literal, so the result can be `unquote`d
   # straight into a `Dagger.Mod.Object.FunctionDef`.
@@ -157,8 +157,8 @@ defmodule Dagger.Mod.Object.Options do
 
   Raises `ArgumentError` when a flag's contract is violated:
 
-    * `:generate` must return the core `Changeset!` type, `:up` the core
-      `Service!` type and `:agent` the core `LLM!` type.
+    * `:check` must return `Void`, `:generate` the core `Changeset!` type,
+      `:up` the core `Service!` type and `:agent` the core `LLM!` type.
 
     * `:check`, `:generate` and `:up` must be callable with no caller-supplied
       arguments. `dagger check`, `dagger generate` and `dagger up` discover and
@@ -189,15 +189,13 @@ defmodule Dagger.Mod.Object.Options do
     :ok
   end
 
-  # `:check` constrains only the arguments, never the return type: a check
-  # fails by raising, or by returning a container whose last command exited
-  # non-zero.
-  defp validate_return!(_return_def, :check, _fun_name), do: :ok
-
   defp validate_return!(return_def, flag, fun_name) do
     validate_core_return!(return_def, core_return(flag), flag, fun_name)
   end
 
+  # A module that declares a release after v1.0.0-0, as every generated
+  # entrypoint does, may only return Void from a check.
+  defp core_return(:check), do: Dagger.Void
   defp core_return(:generate), do: Dagger.Changeset
   defp core_return(:up), do: Dagger.Service
   defp core_return(:agent), do: Dagger.LLM

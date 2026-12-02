@@ -11,18 +11,20 @@ defmodule HelloWithChecks do
     raise "this check always fails"
   end
 
-  defn passing_container() :: Dagger.Container.t(), :check do
+  defn passing_container() :: Dagger.Void.t(), :check do
     dag()
     |> Dagger.Client.container()
     |> Dagger.Container.from("alpine:3")
     |> Dagger.Container.with_exec(["sh", "-c", "exit 0"])
+    |> Dagger.Container.sync()
   end
 
-  defn failing_container() :: Dagger.Container.t(), :check do
+  defn failing_container() :: Dagger.Void.t(), :check do
     dag()
     |> Dagger.Client.container()
     |> Dagger.Container.from("alpine:3")
     |> Dagger.Container.with_exec(["sh", "-c", "exit 1"])
+    |> Dagger.Container.sync()
   end
 
   # `:up` and `:agent` are the other two function flags. Neither is a check, so

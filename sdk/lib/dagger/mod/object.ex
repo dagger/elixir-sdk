@@ -69,7 +69,7 @@ defmodule Dagger.Mod.Object do
         # ...
       end
 
-      defn build(source: Dagger.Directory.t()) :: Dagger.Container.t(),
+      defn build(source: Dagger.Directory.t()) :: Dagger.Void.t(),
              :check,
              cache: {:ttl, "30s"} do
         # ...
@@ -87,7 +87,7 @@ defmodule Dagger.Mod.Object do
 
   | Flag        | Description                                                                                                                                                                     |
   | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `:check`    | Discover and run this function with `dagger check`. Takes no required arguments.                                                                                                |
+  | `:check`    | Discover and run this function with `dagger check`. Returns `Dagger.Void.t()` and takes no required arguments.                                                                  |
   | `:generate` | Register this function as a generator, run by `dagger generate` and, unless `--no-generate`, by `dagger check`. Returns `Dagger.Changeset.t()` and takes no required arguments. |
   | `:up`       | Start the service this function returns with `dagger up`. Returns `Dagger.Service.t()` and takes no required arguments.                                                         |
   | `:agent`    | Register this function as agent middleware, composed by `dagger agent`. Returns `Dagger.LLM.t()` and requires a single `Dagger.LLM.t()` argument, the base.                     |
@@ -349,7 +349,7 @@ defmodule Dagger.Mod.Object do
 
   The flag comes right after the return type, and the options after it:
 
-      defn hello() :: Dagger.Container.t(), :check, cache: {:ttl, "30s"} do
+      defn hello() :: Dagger.Void.t(), :check, cache: {:ttl, "30s"} do
         # ...
       end
 
@@ -360,11 +360,10 @@ defmodule Dagger.Mod.Object do
   ## Flags
 
     * `:check` - discover and run this function with `dagger check`. The
-      function fails the check when it raises, or when it returns a container
-      whose last command exits non-zero.
+      function fails the check when it raises or returns an error.
 
-      A check must be callable with no arguments, because `dagger check` runs
-      it on its own.
+      A check must return `Dagger.Void.t()` and be callable with no arguments,
+      because `dagger check` runs it on its own.
 
     * `:generate` - register this function as a generator, run by
       `dagger generate`. Generators also run as part of `dagger check` unless

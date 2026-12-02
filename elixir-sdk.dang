@@ -33,6 +33,25 @@ type ElixirSdk {
   pub template: String! = "default"
 
   """
+  The Dagger release generation targets, from v1.0.0-beta.26 to
+  v1.0.0-beta.31: the engineVersion of a module this SDK creates. Empty targets
+  v1.0.0-beta.31. As an SDK setting this is settable per workspace or per scope.
+  """
+  pub targetVersion: String! = ""
+
+  # Oldest first. The floor, v1.0.0-beta.26, is the identifier-casing cut: the
+  # first release that names the API by its own version's rules. The last is
+  # the default.
+  let targetReleases: [String!]! = [
+    "v1.0.0-beta.26",
+    "v1.0.0-beta.27",
+    "v1.0.0-beta.28",
+    "v1.0.0-beta.29",
+    "v1.0.0-beta.30",
+    "v1.0.0-beta.31",
+  ]
+
+  """
   Runtime source to write into modules created by this SDK.
 
   Elixir has no built-in engine runtime, so new modules point at this
@@ -120,7 +139,7 @@ type ElixirSdk {
       let initialized = if (exists(ws, "dagger-module.toml")) {
         ws
       } else {
-        initializedModule(ws, name)
+        initializedModule(ws, name, target("module " + JSON.encode(name)))
       }
 
       Mod(
@@ -139,7 +158,7 @@ type ElixirSdk {
   `generateScope` returns, so unlike the legacy `initModule` path this writes it
   rather than leaving it to the engine.
   """
-  let initializedModule(ws: Workspace!, name: String!): Workspace! {
+  let initializedModule(ws: Workspace!, name: String!, engineVersion: String!): Workspace! {
     let selectedTemplate = if (template == "") { "default" } else { template }
 
     if (currentModule.source.exists("templates/" + selectedTemplate) == false) {
@@ -147,7 +166,7 @@ type ElixirSdk {
     } else {
       ws
         .withDirectory(".", renderedTemplate(name, selectedTemplate))
-        .withNewFile("dagger-module.toml", moduleManifest(name))
+        .withNewFile("dagger-module.toml", moduleManifest(name, engineVersion))
     }
   }
 
@@ -157,11 +176,33 @@ type ElixirSdk {
   Elixir has no engine-bundled runtime, so `[runtime] source` names this
   repository's build-only runtime module rather than a short name.
   """
-  let moduleManifest(name: String!): String! {
+  let moduleManifest(name: String!, engineVersion: String!): String! {
     "name = " + JSON.encode(name) + "\n" +
-      "engineVersion = \"v1.0.0-0\"\n\n" +
+      "engineVersion = " + JSON.encode(engineVersion) + "\n\n" +
       "[runtime]\n" +
       "  source = " + JSON.encode(targetRuntime) + "\n"
+  }
+
+  """
+  The release targetVersion names, in the v form without build metadata, or
+  the default when it is empty. A release outside targetReleases is refused;
+  subject names the module or scope it is refused for.
+  """
+  let target(subject: String!): String! {
+    let floor = targetReleases[0] ?? ""
+    let latest = targetReleases[targetReleases.length - 1] ?? ""
+    if (targetVersion == "") {
+      return latest
+    }
+    let release = "v" + (targetVersion.split("+")[0] ?? "").trimPrefix("v")
+    if (targetReleases.contains(release) == false) {
+      raise subject + " pins targetVersion " + JSON.encode(targetVersion) +
+        ", which this release of the Elixir SDK cannot generate for: it generates for " + floor +
+        ", the first release that names the API by its own version's rules, to " + latest +
+        ". Set targetVersion between " + floor + " and " + latest +
+        " in the scope's settings in dagger.toml, or remove it"
+    }
+    release
   }
 
   """

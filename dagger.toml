@@ -26,14 +26,7 @@ source = "github.com/dagger/dang-sdk"
 [sdks.dang]
 module = "dagger-dang-sdk"
 
-[sdks.dang.scopes."."]
-is-module = true
-name = "elixir-sdk"
-
 [sdks.dang.scopes.".dagger/modules/dev"]
-is-module = true
-
-[sdks.dang.scopes.".dagger/modules/e2e"]
 is-module = true
 
 [sdks.dang.scopes.codegen]

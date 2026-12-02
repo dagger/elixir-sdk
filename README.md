@@ -76,9 +76,11 @@ Pick a starter with `--template`:
 dagger module init elixir my-module --template empty
 ```
 
-`default` (the default) gives you a working module with two example functions; `empty` gives
-you a bare object module. A template's files are added only where the module directory has
-none. The engine names the module's main object, so `my-module` gets `MyModule` in
+`default` (the default) gives you a module that takes the workspace and returns, from
+`container`, a container with the workspace source in `/src` on the base image
+`--base-image-address` names; `empty` gives you a bare object module. Both ignore `_build/`
+and `deps/` in Git and mark `dagger_sdk/` as generated. A template's files are added only
+where the module directory has none. The engine names the module's main object, so `my-module` gets `MyModule` in
 `lib/my_module.ex`, and `http-server` gets `HTTPServer`.
 
 ## Generate SDK files

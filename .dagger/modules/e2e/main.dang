@@ -495,9 +495,13 @@ type E2e {
       contentsOf(once, path + "/lib/http_server.ex").contains("defmodule HTTPServer do"),
       "the template should name the module as the engine names its main object",
     )
+    assert(
+      contentsOf(once, path + "/.gitignore") == "/_build/\n/deps/\n!/dagger_sdk/\n!/dagger_sdk/**\n",
+      "the template's .gitignore should be followed by the re-inclusion of dagger_sdk/:\n" + contentsOf(once, path + "/.gitignore"),
+    )
     assert(generated(once, path, "http-server").changes(once).isEmpty, "a second generation should change nothing")
 
-    runner(once, path, path).assertJsonString(["container-echo", "--string-arg", "hi", "stdout"], "hi\n", "the new module should answer")
+    runner(once, path, path).assertJsonString(["container", "with-exec", "--args", "pwd", "stdout"], "/src\n", "the new module should answer")
   }
 
   """

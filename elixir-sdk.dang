@@ -82,25 +82,21 @@ type ElixirSdk {
   }
 
   """
-  Find the Elixir SDK module root that contains `ws.cwd`.
+  Find the Elixir client root that contains `ws.cwd`: the directory of the
+  nearest `mix.exs`, relative to the workspace root, or null when there is
+  none. The SDK vendored under `dagger_sdk/` has a `mix.exs` of its own; the
+  project that owns it answers instead.
 
   The engine uses this to decide which scope a command run from a subdirectory
-  belongs to. Returns a workspace-root-relative parent of `ws.cwd`, or null when
-  the cwd is not inside a module this SDK owns.
+  belongs to, as `dagger module client add` does.
   """
   pub findClientRoot(ws: Workspace!): String {
-    let foundToml = ws.findUp("dagger-module.toml")
-    let foundJson = ws.findUp("dagger.json")
-    let tomlBase = if (foundToml == null) { null } else { configDir(foundToml, "dagger-module.toml") }
-    let jsonBase = if (foundJson == null) { null } else { configDir(foundJson, "dagger.json") }
-
-    # The nearest config wins when a partially migrated tree holds both.
-    if (tomlBase != null and pathDepth(tomlBase) >= pathDepth(jsonBase)) {
-      if (usesElixirSdk(ws, tomlBase, "dagger-module.toml", tomlConfigPattern)) { tomlBase } else { null }
-    } else if (jsonBase != null) {
-      if (usesElixirSdk(ws, jsonBase, "dagger.json", legacyConfigPattern)) { jsonBase } else { null }
-    } else {
+    let found = ws.findUp("mix.exs")
+    if (found == null) {
       null
+    } else {
+      let root = normalizePath(found.trimSuffix("mix.exs"))
+      if (root == "dagger_sdk") { "." } else { root.trimSuffix("/dagger_sdk") }
     }
   }
 
@@ -112,9 +108,10 @@ type ElixirSdk {
   the scope does not have are added before generation.
 
   Generation vendors the Elixir SDK and the API bindings generated for the
-  target release into `<module>/dagger_sdk`, with the module's generated Dang
-  entrypoint, and writes the module's manifest. The engine orders the calls,
-  generating a module's local dependencies before the module itself.
+  target release, the core API's and the scope's clients', into
+  `<module>/dagger_sdk`, with the module's generated Dang entrypoint, and writes
+  the module's manifest. A scope without a module is a Mix project that calls
+  Dagger: it gets `dagger_sdk/` with its clients' bindings.
 
   If the generate skip marker is present at or above the scope, the scope is
   left untouched.
@@ -125,13 +122,17 @@ type ElixirSdk {
     name: String!,
     clients: [ModuleSource!]!,
   ): Workspace! {
-    if (clients.length > 0) {
-      raise "the Elixir SDK does not generate standalone clients yet; " +
-        "remove the client target from this scope"
-    } else if (!isModule) {
-      ws
+    let release = target("scope " + JSON.encode(normalizePath(ws.cwd)))
+    if (!isModule) {
+      Mod(
+        rootPath: normalizePath(ws.cwd),
+        ws: ws,
+        skipGenerateFilename: skipGenerateFilename,
+        targetVersion: release,
+        givenName: name,
+        clients: clients,
+      ).programGenerated(ws)
     } else {
-      let release = target("module " + JSON.encode(name))
       let seeded = if (exists(ws, "dagger-module.toml") or exists(ws, "dagger.json")) {
         ws
       } else {
@@ -144,6 +145,7 @@ type ElixirSdk {
         skipGenerateFilename: skipGenerateFilename,
         targetVersion: release,
         givenName: name,
+        clients: clients,
       ).generatedWorkspace(seeded)
     }
   }
@@ -226,6 +228,7 @@ type ElixirSdk {
       skipGenerateFilename: skipGenerateFilename,
       targetVersion: target("the module at " + modPath),
       givenName: "",
+      clients: null,
     )
   }
 
@@ -268,7 +271,7 @@ type ElixirSdk {
   Whether the module config at `base` declares this SDK's runtime.
 
   A missing or unreadable config counts as a foreign module rather than an
-  error: `findClientRoot` has to answer for any cwd the user runs from.
+  error.
   """
   let usesElixirSdk(ws: Workspace!, base: String!, filename: String!, pattern: String!): Boolean! {
     let configPath = if (base == ".") { filename } else { base + "/" + filename }

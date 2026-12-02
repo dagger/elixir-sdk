@@ -9,21 +9,28 @@ defmodule Dagger.Core.Client do
   alias Dagger.Core.GraphQLClient
   alias Dagger.Core.QueryBuilder, as: QB
 
-  @type t :: %__MODULE__{url: String.t(), conn: EngineConn.t(), connect_opts: keyword()}
+  @type t :: %__MODULE__{
+          url: String.t(),
+          conn: EngineConn.t(),
+          connect_opts: keyword(),
+          served: pid() | nil
+        }
 
-  defstruct [:url, :conn, :connect_opts]
+  defstruct [:url, :conn, :connect_opts, :served]
 
   @doc false
   def connect(opts \\ []) do
     with {:ok, opts} <- NimbleOptions.validate(opts, connect_schema()),
-         {:ok, conn} <- EngineConn.get(opts) do
+         {:ok, conn} <- EngineConn.get(opts),
+         {:ok, served} <- Agent.start(fn -> MapSet.new() end) do
       host = EngineConn.host(conn)
 
       {:ok,
        %__MODULE__{
          url: "http://#{host}/query",
          conn: conn,
-         connect_opts: opts
+         connect_opts: opts,
+         served: served
        }}
     end
   end
@@ -59,7 +66,9 @@ defmodule Dagger.Core.Client do
   end
 
   @doc false
-  def close(%__MODULE__{conn: conn}) do
+  def close(%__MODULE__{conn: conn, served: served}) do
+    if served, do: Agent.stop(served)
+
     with :quit <- EngineConn.disconnect(conn) do
       :ok
     end
@@ -82,7 +91,8 @@ defmodule Dagger.Core.Client do
   the query.
   """
   def execute(client, query_builder) do
-    with {:ok, data} <- run(client, QB.build(query_builder)) do
+    with :ok <- serve_clients(client, [query_builder]),
+         {:ok, data} <- run(client, QB.build(query_builder)) do
       {:ok, select(data, QB.path(query_builder))}
     end
   end
@@ -96,10 +106,46 @@ defmodule Dagger.Core.Client do
   def execute_all(client, [_ | _] = query_builders) do
     {q, paths} = QB.build_all(query_builders)
 
-    with {:ok, data} <- run(client, q) do
+    with :ok <- serve_clients(client, query_builders),
+         {:ok, data} <- run(client, q) do
       {:ok, Enum.map(paths, &select(data, &1))}
     end
   end
+
+  # A client's bindings call its module's API, which the session serves only
+  # once asked to: on the first query that starts from the client's
+  # constructor, once per connection.
+  defp serve_clients(client, query_builders) do
+    roots =
+      for qb <- query_builders, root = QB.root(qb), is_binary(root), do: String.downcase(root)
+
+    Enum.reduce_while(Dagger.Clients.all(), :ok, fn {key, address, pin}, :ok ->
+      case key in roots and serve(client, address, pin) do
+        {:error, _} = error -> {:halt, error}
+        _ -> {:cont, :ok}
+      end
+    end)
+  end
+
+  defp serve(%__MODULE__{served: served} = client, address, pin) do
+    if served && Agent.get(served, &MapSet.member?(&1, {address, pin})) do
+      :ok
+    else
+      query = QB.select(QB.query(), "serveModule", address: address, refPin: pin)
+
+      case run(client, QB.build(query)) do
+        {:ok, _} ->
+          if served, do: Agent.update(served, &MapSet.put(&1, {address, pin}))
+          :ok
+
+        {:error, error} ->
+          {:error, "the client module #{address} does not load: #{describe(error)}"}
+      end
+    end
+  end
+
+  defp describe(error) when is_exception(error), do: Exception.message(error)
+  defp describe(error), do: inspect(error)
 
   defp run(client, q) do
     case query(client, q) do

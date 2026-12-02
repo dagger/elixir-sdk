@@ -28,6 +28,13 @@ defmodule Dagger.Core.QueryBuilder do
   def query(), do: %__MODULE__{}
 
   @doc """
+  The root field `selection` starts from, or `nil` for the query itself.
+  """
+  def root(%__MODULE__{prev: nil}), do: nil
+  def root(%__MODULE__{prev: %__MODULE__{prev: nil}, name: name}), do: name
+  def root(%__MODULE__{prev: prev}), do: root(prev)
+
+  @doc """
   Select `name`, optionally with `args`.
 
   An argument whose value is `nil` is left out of the query entirely, which is

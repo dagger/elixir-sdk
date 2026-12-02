@@ -4,3 +4,8 @@ include = ["../sdk/lib/**", "../sdk/mix.exs", "../sdk/mix.lock", "../sdk/.format
 
 [runtime]
   source = "dang"
+
+# Aliased: the runtime's own codegen function would shadow the name.
+[[dependencies]]
+  name = "elixir-codegen"
+  source = "../codegen"

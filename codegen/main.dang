@@ -1,4 +1,4 @@
-pub description = "Build, test and publish the Elixir SDK's code generator"
+pub description = "Build and test the Elixir SDK's code generator"
 
 # Image the generator is built and tested in.
 let buildImage = "alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40"
@@ -13,21 +13,14 @@ let zigInstallScript = "set -eu; version=$1; arch=$(uname -m); case \"$arch\" in
 The Elixir SDK's code generator, `dagger_codegen`: a Zig program that renders the
 Elixir API bindings from a Dagger introspection schema.
 
-Users never build it. It is published as a small multi-architecture image, and
-`mod.dang` and `runtime/main.dang` run it from the digest pinned in their
-`codegenImage` constant. `publish` pushes a new image and `pin` points both files
-at it.
+The SDK module and its runtime depend on this module and run `generate`, which
+builds the generator from this source.
 """
 type Codegen {
   """
   Workspace-root-relative path of this module, which is also the Zig project.
   """
   pub path: String! = "codegen"
-
-  """
-  The workspace this module belongs to.
-  """
-  let ws: Workspace!
 
   """
   The Zig project: build scripts, sources and tests.
@@ -49,10 +42,10 @@ type Codegen {
   }
 
   """
-  Run the published-to-be image over this engine's schema and check it lays out
-  the bindings a module compiles against.
+  Run the generator image over this engine's schema and check it lays out the
+  bindings a module compiles against.
   """
-  pub imageTest: Void @check {
+  pub imageTest(ws: Workspace!): Void @check {
     let gen = generate(ws.moduleSource("/" + path).introspectionSchemaJSON)
 
     ["client.ex", "container.ex", "directory.ex"].map { name =>
@@ -69,7 +62,7 @@ type Codegen {
   Review the changeset before applying it: every changed line is a change in
   what `dagger generate` writes.
   """
-  pub updateSnapshots: Changeset! {
+  pub updateSnapshots(ws: Workspace!): Changeset! {
     let snapshots = path + "/test/snapshots"
     let before = ws.directory("/", include: [snapshots + "/**"])
 
@@ -125,37 +118,6 @@ type Codegen {
     container(platform: platform)
       .withFile("/dagger_codegen", binary(platform))
       .withEntrypoint(["/dagger_codegen"])
-  }
-
-  """
-  Publish the generator image for linux/amd64 and linux/arm64 and return its
-  digest-pinned reference, ready for `pin`.
-  """
-  pub publish(address: String!): String! {
-    container.publish(
-      address: address,
-      platformVariants: [image("linux/amd64"), image("linux/arm64")],
-    )
-  }
-
-  """
-  Point `mod.dang` and `runtime/main.dang` at a published generator image.
-
-  `ref` should be pinned by digest, as `publish` returns it.
-  """
-  pub pin(ref: String!): Changeset! {
-    let paths = ["mod.dang", "runtime/main.dang"]
-    let before = ws.directory("/", include: paths)
-
-    paths
-      .reduce(before) { acc, file =>
-        let updated = before.file(file).contents.replaceMatches(
-          `let codegenImage = ".*"`,
-          with: "let codegenImage = \"" + ref + "\"",
-        )
-        acc.withNewFile(file, updated)
-      }
-      .changes(before)
   }
 
   """

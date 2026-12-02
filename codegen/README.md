@@ -29,21 +29,12 @@ millisecond, process start-up included. What keeps it there:
 `dagger_codegen bench --introspection <file> [--outdir <dir>]` times each phase
 in-process.
 
-## Prebuilt image
+## Built from source
 
-`dagger generate` and the module runtime never build the generator. They run it
-from a small image (the static executable at `/dagger_codegen`, nothing else)
-pinned by digest in the `codegenImage` constant of `mod.dang` and
-`runtime/main.dang`. This directory is also a Dagger module that builds and
-publishes that image:
-
-```sh
-dagger call codegen publish --address <registry>/<repo>:<tag>   # linux/amd64 + linux/arm64
-dagger call codegen pin --ref <the digest-pinned reference publish returned>
-```
-
-After changing the generator, publish and pin a new image, or the SDK keeps
-running the previous one.
+`dagger generate` and the module runtime build the generator from this directory:
+the SDK module and the runtime depend on this module and call its `generate`. The
+build is cached on this source, so a change to the generator takes effect at the
+next generation.
 
 ## Layout
 
@@ -67,7 +58,7 @@ zig build update-snapshots  # rewrite test/snapshots after an intended output ch
 ```
 
 The same through Dagger: `dagger check codegen:test` (plus `codegen:image-test`,
-which runs the image over the engine's schema) and `dagger call codegen
+which runs the generator image over the engine's schema) and `dagger call codegen
 update-snapshots`.
 
 Each snapshot case in `test/cases.zig` renders one fixture from

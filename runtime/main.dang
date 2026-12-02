@@ -2,11 +2,6 @@ let modSourceDirPath = "/src"
 let genDir = "dagger_sdk"
 let elixirImage = "elixir:1.20.5-otp-29-alpine@sha256:4d35769da01630e0e623a439a6487b892f724b8698bd98fbefdd487048e5f909"
 
-# Prebuilt code generator image, published from codegen/ by
-# `dagger call codegen publish` and pinned by digest. `dagger call codegen pin`
-# rewrites this constant here and in mod.dang.
-let codegenImage = "docker.io/wingyplus/elixir-sdk-codegen:0.2.2@sha256:dbe84db94f7509b6385dcdafa0989108e8703e76dd7fd7cc117e8f489ca03ab1"
-
 # Mix's dependencies and build output live on a cache volume, outside the
 # source tree, so a rebuild picks up where the last one stopped.
 let mixCachePath = "/mix"
@@ -162,31 +157,7 @@ type ElixirSdkRuntime {
     sdkSourceDir
       .filter(include: ["LICENSE", "mix.exs", "mix.lock", ".formatter.exs", "lib/**/*.ex"])
       .withoutDirectory("lib/dagger/gen")
-      .withDirectory("lib/dagger/gen", generatedBindings(introspectionJSON))
-  }
-
-  """
-  Run the code generator over the module's introspection schema and return the
-  generated API bindings, laid out by the generator itself.
-
-  The generator comes prebuilt from `codegenImage`: a static executable on an
-  otherwise empty image, so nothing is installed or compiled here.
-
-  Kept in step with generatedBindings in mod.dang.
-  """
-  let generatedBindings(introspectionJSON: File!): Directory! {
-    container
-      .from(codegenImage)
-      .withMountedFile("/schema.json", introspectionJSON)
-      .withExec([
-        "/dagger_codegen",
-        "generate",
-        "--outdir",
-        "/gen",
-        "--introspection",
-        "/schema.json",
-      ])
-      .directory("/gen")
+      .withDirectory("lib/dagger/gen", elixirCodegen.generate(introspectionJson: introspectionJSON))
   }
 
   let baseContainer(ctr: Container!): Container! {

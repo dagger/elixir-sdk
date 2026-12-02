@@ -54,8 +54,8 @@ workspace.
 `generateScope`. The two are separate contracts — this directory implements the runtime that
 loads an Elixir module, while `elixir-sdk.dang` implements the workspace SDK module.
 
-`vendoredSdk` / `generatedBindings` in `main.dang` are kept in step with the same functions
-in `mod.dang`, which produce the committed `dagger_sdk/` at generate time.
+`vendoredSdk` in `main.dang` is kept in step with the same function in `mod.dang`, which
+produces the committed `dagger_sdk/` at generate time.
 
 ## Keeping names in sync
 

@@ -4,10 +4,11 @@ defmodule Dagger.Global do
   use GenServer
 
   @doc """
-  Starting the process and connecting it to the Dagger.
+  Starting the process and connecting it to the Dagger, or holding a client
+  already connected.
   """
-  def start_link(_opts \\ []) do
-    GenServer.start_link(__MODULE__, [], name: __MODULE__)
+  def start_link(dag_or_opts \\ []) do
+    GenServer.start_link(__MODULE__, dag_or_opts, name: __MODULE__)
   end
 
   @doc """
@@ -25,8 +26,10 @@ defmodule Dagger.Global do
   end
 
   @impl GenServer
+  def init(%Dagger.Client{} = dag), do: {:ok, dag}
+
   def init([]) do
-    Dagger.connect()
+    with {:error, reason} <- Dagger.connect(), do: {:stop, reason}
   end
 
   @impl GenServer

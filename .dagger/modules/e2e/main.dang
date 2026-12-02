@@ -1,19 +1,14 @@
 """
 End-to-end checks for Dagger modules written with the Elixir SDK.
 
-Each check drives a fixture module under `fixtures/` through the Dagger CLI the
-way a user would, so it exercises the whole stack: this repository's `runtime/`
-loads the module, the runtime generates the API bindings on the fly (the
-fixtures are deliberately left ungenerated), and the module serves its API.
+Each check generates a fixture module under `fixtures/` with this repository's
+SDK, in its own copy of the workspace, then drives it through the Dagger CLI
+the way a user would, so it exercises the whole stack: generation writes the
+module's Dang entrypoint, the engine runs it, and the module serves its API.
 
-One check instead drives `dagger generate`, over a workspace synthesized for it:
-what the SDK writes, and where, is covered nowhere else.
-
-The fixtures use `dagger-module.toml` and point its `[runtime] source` at this
-repository's `runtime/` by relative path, so the checks run against the working
-tree rather than a published SDK. They are intentionally *not* registered in the
-workspace `dagger.toml`: they exist to be executed, not generated, so
-`dagger generate` should leave them alone.
+The fixtures are sources only, without a manifest, and are intentionally *not*
+registered in the workspace `dagger.toml`, so `dagger generate` leaves them
+alone.
 
 Ported from `core/integration/module_elixir_test.go` in the Dagger monorepo; one
 check per Go test function, with each Go subtest an assertion inside it.
@@ -25,32 +20,16 @@ type E2e {
   let fixtureRoot: String! = ".dagger/modules/e2e/fixtures"
 
   """
-  Dagger CLI release the fixture modules are driven with. Keep it compatible
-  with the `engineVersion` the fixtures declare in their `dagger-module.toml`.
+  Black-box runner for a fixture module, generated as `dagger module init`
+  would: the fixture's directory as a module scope named after it.
   """
-  let daggerCliVersion: String! = "1.0.0-beta.9"
-
-  """
-  Dagger CLI release the generate check is driven with.
-
-  Pinned ahead of `daggerCliVersion` because the SDK-scope config that check
-  synthesizes (`[sdks.<name>.scopes.<path>]`) only exists from v1.0.0-beta.13.
-  The call-driven checks stay on the older release: from beta.13 a fixture's
-  relative `[runtime] source` no longer resolves without a workspace config, and
-  the fixtures deliberately carry none.
-  """
-  let generateCliVersion: String! = "1.0.0-beta.13"
-
-  """
-  Black-box runner for a fixture module.
-  """
-  let fixture(ws: Workspace!, name: String!): ModuleRunner! {
-    let source = ws.moduleSource("/" + fixtureRoot + "/" + name)
+  let fixture(ws: Workspace!, name: String!, timeout: String! = "10m"): ModuleRunner! {
+    let path = fixtureRoot + "/" + name
+    let generated = elixirSdk.generateScope(ws.withWorkdir(path), isModule: true, name: name, clients: [])
     ModuleRunner(
-      workspaceView: source.contextDirectory,
-      modulePath: source.sourceRootSubpath,
-      daggerCliVersion: daggerCliVersion,
-      timeout: "10m",
+      workspaceView: generated.directory("/", include: [path + "/**"]),
+      modulePath: path,
+      timeout: timeout,
     )
   }
 
@@ -241,10 +220,10 @@ type E2e {
   """
   A failing function reaches the caller as an error, not as an opaque exit.
 
-  Every assertion below spells the `Error: ` prefix out: before the module
-  served its failures through `FunctionCall.returnError`, the CLI reported the
-  module process exiting (`call function "...": exit code: 1`) and the real
-  message showed up only as scraped stdout underneath it.
+  Every assertion below spells the `Error: ` prefix out: the module process
+  reports its failure to the engine, in the engine's error file or the last
+  marker line of its stderr, so the CLI shows the function's error rather than
+  the process exiting (`call function "...": exit code: 1`).
   """
   pub returnErrorCheck(ws: Workspace!): Void @check {
     let errors = fixture(ws, "errors")
@@ -276,7 +255,7 @@ type E2e {
 
   A failed exec is the case that matters: its `cmd`, `exitCode`, `stdout` and
   `stderr` live in the extensions of the API error, so they only reach the
-  caller if the module hands them back on the `Dagger.Error` it returns.
+  caller if the module process reports them with its error.
   """
   pub errorExtensionsCheck(ws: Workspace!): Void @check {
     let errors = fixture(ws, "errors")
@@ -318,24 +297,16 @@ type E2e {
   """
   The client API behaves the same against freshly generated bindings.
 
-  One check per test ported from `sdk/test/dagger/client_test.exs`. Like the
-  other fixtures this one is ungenerated, so the bindings under test are the
-  ones the runtime generates from the engine's introspection schema — the checks
-  cover code generation in a real environment as well as the client itself.
+  One check per test ported from `sdk/test/dagger/client_test.exs`. The
+  bindings under test are the ones generation writes for the target release,
+  so the checks cover code generation in a real environment as well as the
+  client itself.
   """
   pub clientApiCheck(ws: Workspace!): Void @check {
-    let source = ws.moduleSource("/" + fixtureRoot + "/client-api")
-    let clientApi = ModuleRunner(
-      workspaceView: source.contextDirectory,
-      modulePath: source.sourceRootSubpath,
-      daggerCliVersion: daggerCliVersion,
-      # This fixture runs 21 checks in a single `dagger check`, among them a git
-      # clone of dagger/dagger and two image builds. The 10m the other fixtures
-      # get is sized for a handful of calls.
-      timeout: "20m",
-    )
-
-    clientApi.check(["*"]).assertSuccess
+    # This fixture runs 21 checks in a single `dagger check`, among them a git
+    # clone of dagger/dagger and two image builds. The 10m the other fixtures
+    # get is sized for a handful of calls.
+    fixture(ws, "client-api", timeout: "20m").check(["*"]).assertSuccess
   }
 
   """
@@ -383,62 +354,21 @@ type E2e {
   }
 
   """
-  Generation follows the module's source directory, not the directory that
-  holds its config.
+  Generation refuses a module whose source is not its own directory.
 
   The `split-source` fixture keeps its `dagger-module.toml` at the module root
-  and points `source` at `.dagger/` — the layout a project gets when its Dagger
-  code lives in a subdirectory. The vendored SDK has to land beside the
-  `mix.exs` that depends on `./dagger_sdk`, so under `.dagger/`, and not at the
-  module root where the config sits.
-
-  Unlike the other checks this one drives `dagger generate` rather than a call
-  against the module: generation is driven by the engine per SDK scope, so the
-  fixture is reached through a synthesized `dagger.toml` that registers this
-  repository as the `elixir` SDK and the fixture as one of its scopes. The
-  repository's own `dagger.toml` deliberately lists no fixture.
+  and points `source` at `.dagger/`, the layout a project gets when its Dagger
+  code lives in a subdirectory. The generated entrypoint builds from the
+  module's own directory, so generation refuses the module rather than move it.
   """
-  pub generateSourceSubpathCheck(ws: Workspace!): Void @check {
-    let modPath = fixtureRoot + "/split-source"
-    # The whole repository, not just the fixture's context directory: the engine
-    # now loads the SDK module itself to call `generateScope`, so the sources
-    # behind `[modules.elixir-sdk] source = "."` have to be in the mounted view.
-    # Build output is excluded to keep the upload small.
-    let runner = ModuleRunner(
-      workspaceView: ws
-        .directory("/", exclude: ["sdk/_build", "sdk/deps", "**/.elixir_ls", "**/_build", "**/deps"])
-        .withNewFile("dagger.toml", generateWorkspaceToml(modPath)),
-      modulePath: modPath,
-      daggerCliVersion: generateCliVersion,
-      timeout: "10m",
-    )
-
-    let generated = runner.generate(["-y"])
-    generated.assertSuccess
-
-    let generatedWs = generated.workspace
+  pub splitSourceRefusedCheck(ws: Workspace!): Void @check {
+    let refusal = elixirSdk
+      .generateScope(ws.withWorkdir(fixtureRoot + "/split-source"), isModule: true, name: "split-source", clients: [])
+      .cwd rescue { err: Error => err.message }
     assert(
-      generatedWs.exists(modPath + "/.dagger/dagger_sdk/mix.exs"),
-      "the vendored SDK should land beside the module's mix.exs, in its source directory:\n" + generated.output
+      refusal.contains("cannot move to the generated entrypoint") and refusal.contains("source \".dagger\""),
+      "a module whose source is not its directory should be refused for its source, got: " + refusal,
     )
-    assert(
-      generatedWs.exists(modPath + "/dagger_sdk") == false,
-      "the vendored SDK should not land at the module root, where only the config sits:\n" + generated.output
-    )
-  }
-
-  """
-  A workspace registering this repository as the `elixir` SDK and `modPath` as
-  one of its scopes — the least `dagger generate` needs to reach a fixture.
-
-  The scope table is what the engine walks to decide which `generateScope` calls
-  to make, and `is-module` is what tells it the scope holds a module rather than
-  a client-only directory.
-  """
-  let generateWorkspaceToml(modPath: String!): String! {
-    "[modules.elixir-sdk]\nsource = \".\"\n\n"
-      + "[sdks.elixir]\nmodule = \"elixir-sdk\"\n\n"
-      + "[sdks.elixir.scopes." + toJSON(modPath) + "]\nis-module = true\n"
   }
 
   """
@@ -446,7 +376,8 @@ type E2e {
 
   Run as a check, a generator passes only when its changeset is empty --
   a non-empty changeset means the generated output is stale. `dagger check`
-  includes generators by default; `--no-generate` excludes them.
+  includes each generator's staleness check by default; `--generated=false`
+  excludes them.
   """
   pub generateFunctionsCheck(ws: Workspace!): Void @check {
     let gen = fixture(ws, "hello-with-generators")
@@ -461,17 +392,17 @@ type E2e {
       "plain-function is neither a check nor a generator and should not be listed: " + names
     )
 
-    # --no-generate drops the generator-only functions.
-    let onlyChecks = gen.check(["-l", "--no-generate"])
+    # --generated=false drops the generator-only functions.
+    let onlyChecks = gen.check(["-l", "--generated=false"])
     onlyChecks.assertSuccess
     let checkNames = onlyChecks.output
     assert(
       checkNames.contains("stale-generator") == false,
-      "stale-generator is generator-only and should be dropped by --no-generate: " + checkNames
+      "stale-generator is generator-only and should be dropped by --generated=false: " + checkNames
     )
 
     # An empty changeset means the generated output is up to date.
-    let fresh = gen.check(["up-to-date-generator"])
+    let fresh = gen.check(["up-to-date-generator*"])
     fresh.assertSuccess
     assert(
       fresh.matches(`up-to-date-generator.*OK`),
@@ -479,7 +410,7 @@ type E2e {
     )
 
     # A non-empty changeset means it is stale.
-    let stale = gen.check(["stale-generator"])
+    let stale = gen.check(["stale-generator*"])
     stale.assertFailure
     assert(
       stale.matches(`stale-generator.*ERROR`),

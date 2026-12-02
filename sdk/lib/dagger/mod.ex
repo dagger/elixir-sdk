@@ -1,34 +1,57 @@
 defmodule Dagger.Mod do
   @moduledoc false
 
-  alias Dagger.Core.Client
-  alias Dagger.Core.QueryBuilder, as: QB
   alias Dagger.Mod.Encoder
   alias Dagger.Mod.ErrorReport
   alias Dagger.Mod.Scope
   alias Dagger.Mod.Registry
 
   @doc """
-  Invoke a function.
+  Serve the call the generated entrypoint sends on stdin, and write the JSON
+  of its result to `output`.
+
+  The module's `config/config.exs` applies first, as Mix would have loaded it:
+  the call starts `elixir` on the compiled module, without Mix.
   """
-  def invoke(module) when is_atom(module) do
-    case Dagger.Global.start_link() do
-      {:ok, _} -> invoke(Dagger.Global.dag(), module)
-      otherwise -> otherwise
+  def call(module, output) when is_atom(module) do
+    if File.regular?("config/config.exs") do
+      config = Config.Reader.read!("config/config.exs", env: :prod, target: :host)
+      Application.put_all_env(config, persistent: true)
+    end
+
+    {:ok, _} = Application.ensure_all_started(:dagger)
+
+    case Dagger.connect() do
+      {:ok, dag} ->
+        {:ok, _} = Dagger.Global.start_link(dag)
+
+        try do
+          call(dag, module, IO.read(:stdio, :eof), output)
+        after
+          Dagger.Global.close()
+        end
+
+      {:error, reason} ->
+        fail(:error, reason, nil)
     end
   end
 
-  def invoke(dag, module) do
+  @doc """
+  Serve `request`, the JSON of a call, with `dag`, and write the JSON of its
+  result to `output`.
+  """
+  def call(dag, module, request, output) do
     # A module function fails in three ways - it returns `{:error, reason}`, it
-    # raises, or it throws/exits - and all three have to reach the engine as a
-    # `Dagger.Error`. Only `rescue`/`catch` can see a stacktrace, so the whole
-    # dispatch is wrapped; the reporting itself happens outside the `try` so
-    # that the exit below is not caught by it.
+    # raises, or it throws/exits - and all three have to reach the engine as
+    # the function's error. Only `rescue`/`catch` can see a stacktrace, so the
+    # whole dispatch is wrapped; the reporting itself happens outside the `try`
+    # so that the exit below is not caught by it.
     result =
       try do
-        with {:ok, scope} <- current_scope(dag),
-             {:ok, json} <- invoke(dag, module, scope) do
-          return_value(dag, json)
+        with {:ok, request} <- JSON.decode(request),
+             {:ok, json} <- invoke(dag, module, Scope.from_request(request)) do
+          File.mkdir_p!(Path.dirname(output))
+          File.write!(output, json)
         else
           {:error, reason} -> {:failed, :error, reason, nil}
         end
@@ -39,27 +62,22 @@ defmodule Dagger.Mod do
       end
 
     case result do
-      {:failed, kind, reason, stacktrace} -> fail(dag, kind, reason, stacktrace)
+      {:failed, kind, reason, stacktrace} -> fail(kind, reason, stacktrace)
       otherwise -> otherwise
     end
-  after
-    Dagger.Global.close()
   end
 
-  # Register module.
-  def invoke(dag, module, %Scope{parent_name: ""}) do
-    dag
-    |> Dagger.Mod.Module.define(module)
-    |> Encoder.validate_and_encode(Dagger.Module)
-  end
-
-  # Constructor call.
+  # Constructor call. An object without `init` starts from its struct's
+  # defaults, or with no state at all when it declares no fields.
   def invoke(dag, module, %Scope{fn_name: ""} = scope) do
-    fun_def = module.__object__(:function, :init)
-    args = Scope.args!(scope, fun_def.args, dag)
-    return_type = fun_def.return
+    case Keyword.fetch(module.__object__(:functions), :init) do
+      {:ok, fun_def} ->
+        execute_function(module, :init, Scope.args!(scope, fun_def.args, dag), fun_def.return)
 
-    execute_function(module, :init, args, return_type)
+      :error ->
+        state = if function_exported?(module, :__struct__, 0), do: struct(module), else: %{}
+        {:ok, JSON.encode!(state)}
+    end
   end
 
   # Invoke function.
@@ -82,34 +100,6 @@ defmodule Dagger.Mod do
     execute_function(module, fun_name, args, return_type)
   end
 
-  # The call being served, in one round-trip. The arguments are selected inline
-  # rather than by id so that the whole scope - the parent, the function name
-  # and every argument - arrives with the response instead of costing a query
-  # apiece.
-  defp current_scope(dag) do
-    query_builder =
-      dag.query_builder
-      |> QB.select("currentFunctionCall")
-      |> QB.select_fields(["parentName", "name", "parent", {"inputArgs", ["name", "value"]}])
-
-    with {:ok, fn_call} <- Client.execute(dag.client, query_builder) do
-      {:ok, Scope.from_fn_call(fn_call)}
-    end
-  end
-
-  # `returnValue` is a `Void`, so there is nothing to unwrap from the response.
-  defp return_value(dag, json) do
-    query_builder =
-      dag.query_builder
-      |> QB.select("currentFunctionCall")
-      |> QB.select("returnValue", value: json)
-
-    case Client.execute(dag.client, query_builder) do
-      {:ok, _} -> :ok
-      error -> error
-    end
-  end
-
   defp execute_function(module, fun_name, args, return_type) do
     case apply(module, fun_name, args) do
       {:error, _} = error -> error
@@ -119,32 +109,11 @@ defmodule Dagger.Mod do
   end
 
   # Hand the failure to the engine, then exit non-zero the way the Go, Python
-  # and TypeScript SDKs do - `returnError` records the error, it does not end
-  # the call.
-  defp fail(dag, kind, reason, stacktrace) do
-    case report(dag, kind, reason, stacktrace) do
-      :ok ->
-        # A crash keeps its stacktrace on the function's stderr as well: the
-        # values of a `Dagger.Error` are not rendered by every frontend, and a
-        # trace is what makes the failure debuggable.
-        if stacktrace, do: IO.puts(:stderr, Exception.format(kind, reason, stacktrace))
-
-      {:error, report_error} ->
-        {message, _values} = ErrorReport.describe(kind, reason, stacktrace)
-        {report_message, _values} = ErrorReport.describe(:error, report_error)
-        IO.puts(:stderr, "failed to return error: #{report_message}")
-        IO.puts(:stderr, "original error: #{message}")
-    end
-
+  # and TypeScript SDKs do. A crash keeps its stacktrace on the function's
+  # stderr: a trace is what makes the failure debuggable.
+  defp fail(kind, reason, stacktrace) do
+    if stacktrace, do: IO.puts(:stderr, Exception.format(kind, reason, stacktrace))
+    ErrorReport.report(kind, reason, stacktrace)
     exit({:shutdown, 2})
-  end
-
-  # Reporting talks to the engine, so it can fail - or raise, when the session
-  # is already gone - on its own. Either way the original failure is what the
-  # caller needs to hear about.
-  defp report(dag, kind, reason, stacktrace) do
-    ErrorReport.report(dag, kind, reason, stacktrace)
-  rescue
-    exception -> {:error, exception}
   end
 end

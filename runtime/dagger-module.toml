@@ -1,11 +1,5 @@
 name = "elixir-sdk-runtime"
 engineVersion = "v1.0.0-0"
-include = ["../sdk/lib/**", "../sdk/mix.exs", "../sdk/mix.lock", "../sdk/.formatter.exs", "../sdk/LICENSE"]
 
 [runtime]
   source = "dang"
-
-# Aliased: the runtime's own codegen function would shadow the name.
-[[dependencies]]
-  name = "elixir-codegen"
-  source = "../codegen"

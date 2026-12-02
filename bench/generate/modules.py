@@ -15,7 +15,7 @@ import argparse, os, re, shutil, time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODS = os.path.join(ROOT, "bench", "generate", "mods")
 TOML = os.path.join(ROOT, "dagger.toml")
-ENTRY = re.compile(r'\n\[sdks\.elixir\.scopes\."bench/generate/mods/[^"]*"\]\nis-module = true\n')
+ENTRY = re.compile(r'\n\[sdks\.elixir\.scopes\."bench/generate/mods/[^"]*"\]\nis-module = true\nname = "[^"]*"\n')
 
 MIX = '''defmodule {mod}.MixProject do
   use Mix.Project
@@ -32,13 +32,6 @@ MIX = '''defmodule {mod}.MixProject do
     [{{:dagger, path: "./dagger_sdk"}}]
   end
 end
-'''
-
-CONFIG = '''name = "{name}"
-engineVersion = "v1.0.0-beta.11"
-
-[runtime]
-  source = "../../../../runtime"
 '''
 
 OBJECT = '''defmodule {mod}.O{j} do
@@ -106,7 +99,7 @@ end
 def register(paths):
     text = ENTRY.sub("\n", open(TOML).read()).rstrip("\n") + "\n"
     text += "".join(
-        f'\n[sdks.elixir.scopes."{p}"]\nis-module = true\n' for p in paths
+        f'\n[sdks.elixir.scopes."{p}"]\nis-module = true\nname = "{os.path.basename(p)}"\n' for p in paths
     )
     open(TOML, "w").write(text)
 
@@ -131,7 +124,6 @@ def main():
         directory = os.path.join(MODS, name)
         os.makedirs(os.path.join(directory, "lib", app))
         open(os.path.join(directory, "mix.exs"), "w").write(MIX.format(mod=mod, app=app))
-        open(os.path.join(directory, "dagger-module.toml"), "w").write(CONFIG.format(name=name))
         for j in range(1, args.objects + 1):
             open(os.path.join(directory, "lib", app, f"o{j}.ex"), "w").write(OBJECT.format(mod=mod, j=j, nonce=nonce))
             open(os.path.join(directory, "lib", app, f"e{j}.ex"), "w").write(ENUM.format(mod=mod, j=j, nonce=nonce))

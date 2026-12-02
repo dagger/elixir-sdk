@@ -13,18 +13,25 @@ defmodule Dagger.Mod.Scope do
   ]
 
   @doc """
-  Build the scope from a `currentFunctionCall` response.
-
-  The caller selects the whole call at once, so the fields come in already
-  decoded, keyed by the schema's own names.
+  Build the scope from the request the generated entrypoint sends. The
+  receiver's state and the arguments arrive as JSON text, the arguments as one
+  object whose values are kept as JSON text each.
   """
-  def from_fn_call(%{} = fn_call) do
+  def from_request(%{} = request) do
     %__MODULE__{
-      parent_name: fn_call["parentName"],
-      parent_json: fn_call["parent"],
-      fn_name: fn_call["name"],
-      input_args: fn_call["inputArgs"]
+      parent_name: request["receiverType"],
+      parent_json: request["receiverValue"],
+      fn_name: request["fnName"],
+      input_args: input_args(request["fnArgs"])
     }
+  end
+
+  defp input_args(text) when text in [nil, ""], do: []
+
+  defp input_args(text) do
+    for {name, value} <- JSON.decode!(text) || %{} do
+      %{"name" => name, "value" => JSON.encode!(value)}
+    end
   end
 
   def fn_name(%__MODULE__{} = scope) do

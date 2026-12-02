@@ -19,22 +19,16 @@ let entrypointPath = "/usr/local/bin/dagger-module-entrypoint"
 let buildScript = "set -eu; mix do deps.get --only prod + compile; rm -rf \"$1\"; mkdir -p \"$1\"; cp -RL \"$MIX_BUILD_ROOT/$MIX_ENV/lib\" \"$1/lib\"; pa=''; for dir in \"$1\"/lib/*/consolidated; do if [ -d \"$dir\" ]; then pa=\"$pa -pa $dir\"; fi; done; printf '#!/bin/sh\\nexport ERL_LIBS=%s\\nexec elixir%s \"$@\"\\n' \"$1/lib\" \"$pa\" > \"$2\"; chmod +x \"$2\""
 
 """
-Runtime module for the Elixir SDK.
+The runtime of modules this SDK created before the generated Dang entrypoint.
 
-Builds and packages a module from its vendored sources. Code generation is owned
-by the Elixir SDK's `generate` step (`dagger generate`): modules commit their
-generated `dagger_sdk/` directory and this runtime compiles those committed
-sources. A module that has not been generated yet (e.g. freshly scaffolded by
-`dagger module init`, before its first `dagger generate`) still loads: the
-runtime vendors the SDK and generates the API bindings on the fly from the
-engine-provided introspection schema, so `dagger generate` itself can load the
-module and repair it.
+It builds a module from its committed `dagger_sdk/` and runs it, as it always
+has. It generates nothing: a module without `dagger_sdk/` is refused, and
+`dagger generate` moves a module to its generated entrypoint.
 """
 type ElixirSdkRuntime {
   """
-  No-op: code generation is owned by `dagger generate`. Modules commit the
-  generated files, so the engine skips codegen at module load. Returning the
-  module source unchanged keeps the SDK code-generator contract satisfied without
+  No-op: code generation is owned by `dagger generate`. Returning the module
+  source unchanged keeps the SDK code-generator contract satisfied without
   generating anything.
   """
   pub codegen(
@@ -48,12 +42,7 @@ type ElixirSdkRuntime {
   Compile the module and return a container that runs it. The module is
   self-contained — the Elixir SDK is vendored under `dagger_sdk/` and `mix.exs`
   depends on it by path — so `mix deps.get` only fetches third-party
-  dependencies.
-
-  Committed `dagger_sdk/` sources are used as-is. When they are missing (the
-  module was never generated), an equivalent `dagger_sdk/` is generated from
-  `introspectionJson` and overlaid before compiling; `dagger generate` remains
-  what writes it to the workspace.
+  dependencies. A module without `dagger_sdk/` is refused.
 
   `deps` and `_build` live on a cache volume for this module (see `mixCache`),
   outside the source tree, so a rebuild after an edit leaves it to Mix's own
@@ -69,26 +58,17 @@ type ElixirSdkRuntime {
   compile check, which cuts the start-up of each call from about 510ms to 140ms.
   A release would start as fast but strips the documentation chunks the SDK
   reads function descriptions from.
-
-  `introspectionJson` is deliberately required: the engine only provides it to
-  runtimes that do not declare it optional, and it is what makes an ungenerated
-  module loadable.
   """
   pub moduleRuntime(
     modSource: ModuleSource!,
-    introspectionJson: File!,
+    introspectionJson: File,
   ): Container! {
     let modName = modSource.moduleName
     let subPath = modSource.sourceSubpath
-    let contextDir = modSource.contextDirectory
+    let sourceDir = modSource.contextDirectory
 
-    let sourceDir = if (hasGeneratedFiles(contextDir, subPath)) {
-      contextDir
-    } else {
-      contextDir.withDirectory(
-        Path(subPath).join(Path(genDir)).string,
-        vendoredSdk(introspectionJson),
-      )
+    if (hasGeneratedFiles(sourceDir, subPath) == false) {
+      raise "module " + modName + " has no generated " + genDir + "/, and the Elixir SDK no longer generates it when the module loads: run dagger generate, which moves the module to its generated entrypoint"
     }
 
     let workdir = Path(modSourceDirPath).join(Path(subPath)).string
@@ -131,33 +111,12 @@ type ElixirSdkRuntime {
   """
   Whether the module's vendored SDK is committed — `dagger_sdk/mix.exs` exists
   and is non-empty. When it is not, `mix deps.get` would fail on the
-  unresolvable `{:dagger, path: "./dagger_sdk"}` dependency, so `moduleRuntime`
-  generates the vendored SDK on the fly instead.
+  unresolvable `{:dagger, path: "./dagger_sdk"}` dependency.
   """
   let hasGeneratedFiles(contextDir: Directory!, subPath: String!): Boolean! {
     let relPath = Path(subPath).join(Path(genDir)).join(Path("mix.exs")).string
     let present = contextDir.exists(path: relPath, expectedType: ExistsType.REGULAR_TYPE)
     if (present) { contextDir.file(relPath).size > 0 } else { false }
-  }
-
-  """
-  The Elixir SDK source shipped alongside this runtime, pulled into the module
-  context by the `../sdk` include patterns in dagger-module.toml.
-  """
-  let sdkSourceDir: Directory! { currentModule.source.directory("../sdk") }
-
-  """
-  The SDK as it is vendored into a module: just enough to compile against.
-
-  Kept in step with vendoredSdk in mod.dang, which produces the same directory
-  at `dagger generate` time; this one only exists so an ungenerated module can
-  load.
-  """
-  let vendoredSdk(introspectionJSON: File!): Directory! {
-    sdkSourceDir
-      .filter(include: ["LICENSE", "mix.exs", "mix.lock", ".formatter.exs", "lib/**/*.ex"])
-      .withoutDirectory("lib/dagger/gen")
-      .withDirectory("lib/dagger/gen", elixirCodegen.generate(introspectionJson: introspectionJSON))
   }
 
   let baseContainer(ctr: Container!): Container! {
@@ -170,14 +129,12 @@ type ElixirSdkRuntime {
 }
 
 """
-The expression every call evaluates: what the SDK's `dagger.entrypoint.invoke`
-Mix task does, without Mix.
+The expression every call evaluates: `Dagger.Mod.invoke/1` of the SDK an
+earlier release vendored into the module, without Mix.
 
 The engine starts a call in its own working directory, so the expression first
-moves to the module's `workdir`, where the Mix task used to run (`mix cmd --cd`),
-and applies the module's `config/config.exs` from there, as Mix would have
-loaded it. Only `Dagger.Mod.invoke/1` is called, so this works with a
-`dagger_sdk/` vendored by an older SDK.
+moves to the module's `workdir` and applies the module's `config/config.exs`
+from there, as Mix would have loaded it.
 """
 let invokeExpression(workdir: String!, module: String!): String! {
   "File.cd!(\"" + workdir + "\")\n" +

@@ -98,6 +98,29 @@ defmodule Dagger.Mod.ErrorReportTest do
     end
   end
 
+  describe "report/4" do
+    test "writes the error to the engine's file" do
+      path = Path.join(System.tmp_dir!(), "function-error-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm(path) end)
+
+      ErrorReport.report(:error, %RuntimeError{message: "boom"}, nil, path)
+
+      assert JSON.decode!(File.read!(path)) == %{
+               "message" => "RuntimeError: boom",
+               "values" => %{"exception.type" => "RuntimeError", "exception.message" => "boom"}
+             }
+    end
+
+    test "prints the marker line the entrypoint reads without a file" do
+      stderr =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          ErrorReport.report(:error, "cannot find the potato", nil, nil)
+        end)
+
+      assert stderr == ~s(::dagger-function-error::"cannot find the potato"\n)
+    end
+  end
+
   defp raise_and_catch(fun) do
     fun.()
   rescue

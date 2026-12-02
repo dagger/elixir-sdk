@@ -141,7 +141,8 @@ defmodule Dagger.Mod.Enum do
 
   # An enum from codegen has no `__enum__/2`: its members name themselves and
   # carry no docs.
-  defp custom_enum?(module) do
+  @doc false
+  def custom_enum?(module) do
     Code.ensure_loaded?(module) and function_exported?(module, :__enum__, 2)
   end
 end

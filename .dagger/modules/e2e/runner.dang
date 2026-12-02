@@ -7,14 +7,14 @@ let exitCodePath = "/tmp/e2e/exit-code"
 
 # Capture the command's streams and status without failing the exec, so a check
 # can assert on a command that is expected to fail.
-let captureScript = "mkdir -p /tmp/e2e; timeout_arg=$1; shift; timeout \"$timeout_arg\" /usr/local/bin/dagger \"$@\" > /tmp/e2e/stdout 2> /tmp/e2e/stderr; code=$?; cat /tmp/e2e/stdout /tmp/e2e/stderr > /tmp/e2e/combined; printf '%s' \"$code\" > /tmp/e2e/exit-code; exit 0"
+let captureScript = "mkdir -p /tmp/e2e; timeout_arg=$1; shift; timeout \"$timeout_arg\" dagger \"$@\" > /tmp/e2e/stdout 2> /tmp/e2e/stderr; code=$?; cat /tmp/e2e/stdout /tmp/e2e/stderr > /tmp/e2e/combined; printf '%s' \"$code\" > /tmp/e2e/exit-code; exit 0"
 
 """
 Black-box runner for a Dagger module under test.
 
-It mounts a workspace-rooted directory view, installs a Dagger CLI release from
-dl.dagger.io, and drives the module through real CLI commands the way a user
-would.
+It mounts a workspace-rooted directory view in a Git repository and drives the
+module through real CLI commands the way a user would, with the CLI of the
+engine that runs the check, from that release's engine image.
 
 This is deliberately not `github.com/dagger/sdk-sdk/mod-test`, which does the
 same thing for `dagger api call`. mod-test pins its runner container to
@@ -35,11 +35,6 @@ type ModuleRunner {
   Path of the module under test inside that view.
   """
   let modulePath: String!
-
-  """
-  Dagger CLI release version, with or without a leading "v".
-  """
-  let daggerCliVersion: String!
 
   """
   Command timeout, in `timeout(1)` syntax.
@@ -67,16 +62,6 @@ type ModuleRunner {
   """
   pub check(args: [String!]!): Run! {
     run(["--progress", "report", "check", "-m", moduleRef] + args)
-  }
-
-  """
-  Run `dagger generate` over the mounted workspace without requiring success.
-
-  Generation is workspace-wide rather than module-scoped, so this one takes no
-  module reference: what it reaches is what the mounted `dagger.toml` registers.
-  """
-  pub generate(args: [String!]!): Run! {
-    run(["--progress", "plain", "generate"] + args)
   }
 
   """
@@ -115,64 +100,16 @@ type ModuleRunner {
   let moduleRef: String! { "/work/" + modulePath }
 
   """
-  Container with a release Dagger CLI and the module's workspace view mounted.
+  Container with the engine's Dagger CLI and the module's workspace view
+  mounted. The image's entrypoint would start an engine, so it is removed.
   """
   let runner: Container! {
     container(platform: defaultPlatform)
-      .from("alpine:3.22")
+      .from("registry.dagger.io/engine:" + (version.split("+")[0] ?? version))
       .withoutEntrypoint
-      .withFile("/tmp/" + daggerCliArchiveName, daggerCliArchive)
-      .withFile("/tmp/checksums.txt", daggerCliChecksums)
-      .withExec([
-        "sh",
-        "-c",
-        "archive=$1; cd /tmp; line=$(awk -v f=\"$archive\" '$2 == f { print }' checksums.txt); test -n \"$line\"; printf '%s\n' \"$line\" | sha256sum -c -; tar -xzf \"$archive\" -C /usr/local/bin dagger; chmod +x /usr/local/bin/dagger",
-        "install-dagger-cli",
-        daggerCliArchiveName,
-      ])
       .withMountedDirectory("/work", workspaceView)
       .withWorkdir("/work")
-  }
-
-  """
-  Dagger CLI release archive for the runner platform.
-  """
-  let daggerCliArchive: File! {
-    http(url: daggerCliReleaseURL + "/" + daggerCliArchiveName)
-  }
-
-  """
-  Dagger CLI release checksum file.
-  """
-  let daggerCliChecksums: File! {
-    http(url: daggerCliReleaseURL + "/checksums.txt")
-  }
-
-  let daggerCliReleaseVersion: String! { daggerCliVersion.trimPrefix("v") }
-
-  let daggerCliReleaseURL: String! {
-    "https://dl.dagger.io/dagger/releases/" + daggerCliReleaseVersion
-  }
-
-  let daggerCliArchiveName: String! {
-    "dagger_v" + daggerCliReleaseVersion + "_" + runnerOS + "_" + runnerArch + ".tar.gz"
-  }
-
-  """
-  The engine's platform, as "<os>/<arch>[/<variant>]".
-  """
-  let runnerPlatformString: String! {
-    toJSON(defaultPlatform).trimPrefix("\"").trimSuffix("\"")
-  }
-
-  let runnerOS: String! {
-    let segments = runnerPlatformString.split("/")
-    segments.dropLast(segments.length - 1).join("")
-  }
-
-  let runnerArch: String! {
-    let segments = runnerPlatformString.split("/")
-    segments.dropFirst(1).dropLast(segments.length - 2).join("")
+      .withExec(["git", "init", "--quiet"])
   }
 }
 
@@ -202,13 +139,6 @@ type Run {
   """
   pub output: String! {
     container.file(combinedPath).contents
-  }
-
-  """
-  The mounted workspace as the command left it.
-  """
-  pub workspace: Directory! {
-    container.directory("/work")
   }
 
   """

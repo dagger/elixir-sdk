@@ -27,5 +27,5 @@ The module is just a regular Elixir application. The structure looks like:
 `lib` is the Elixir source code, and `{{ .ModulePackage }}.ex` is the main Dagger module.
 
 `dagger_sdk` is written by `dagger generate`: it holds the Dagger Elixir SDK together with
-the API bindings generated from your engine's schema. Commit it — the module runtime builds
-from it and does not regenerate it.
+the API bindings and the module's Dang entrypoint. Commit it — the module builds from it and
+does not regenerate it.

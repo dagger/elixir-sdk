@@ -5,10 +5,11 @@ type ElixirSdk {
   # Matches `"sdk": { "source": "elixir" }` in a legacy dagger.json.
   let legacyConfigPattern = "\"sdk\"\\s*:\\s*\\{[^}]*\"source\"\\s*:\\s*\"elixir\""
 
-  # Matches a `[runtime]` table whose source names this SDK's runtime in a CLI
-  # 1.0 dagger-module.toml. Accepts the bare `elixir` name as well as the remote
-  # runtime ref, with or without a version suffix.
-  let tomlConfigPattern = "\\[runtime\\][^\\[]*source\\s*=\\s*\"(elixir|github\\.com/dagger/elixir-sdk/runtime[^\"]*)\""
+  # Matches, in a CLI 1.0 dagger-module.toml, the `[entrypoint]` table this SDK
+  # writes, or a `[runtime]` table whose source names this SDK's runtime: the
+  # bare `elixir` name or the remote runtime ref, with or without a version
+  # suffix.
+  let tomlConfigPattern = "\\[entrypoint\\][^\\[]*source\\s*=\\s*\"(\\./)?dagger_sdk/entrypoint/?\"|\\[runtime\\][^\\[]*source\\s*=\\s*\"(elixir|github\\.com/dagger/elixir-sdk/runtime[^\"]*)\""
 
   """
   Config filenames that mark a Dagger module root: the CLI 1.0
@@ -34,14 +35,17 @@ type ElixirSdk {
 
   """
   The Dagger release generation targets, from v1.0.0-beta.26 to
-  v1.0.0-beta.31: the engineVersion of a module this SDK creates. Empty targets
-  v1.0.0-beta.31. As an SDK setting this is settable per workspace or per scope.
+  v1.0.0-beta.31: the API view of a module's bindings, its process's
+  DAGGER_CLIENT_VERSION and the Dagger version of its entrypoint's dang.toml.
+  Empty targets v1.0.0-beta.31. As an SDK setting this is settable per
+  workspace or per scope.
   """
   pub targetVersion: String! = ""
 
-  # Oldest first. The floor, v1.0.0-beta.26, is the identifier-casing cut: the
-  # first release that names the API by its own version's rules. The last is
-  # the default.
+  # Oldest first. The floor, v1.0.0-beta.26, is the identifier-casing cut, and
+  # the first release that runs a generated Dang entrypoint as this SDK writes
+  # it: it calls prebuild, and reads the Dagger version from dang.toml. The last
+  # is the default.
   let targetReleases: [String!]! = [
     "v1.0.0-beta.26",
     "v1.0.0-beta.27",
@@ -50,14 +54,6 @@ type ElixirSdk {
     "v1.0.0-beta.30",
     "v1.0.0-beta.31",
   ]
-
-  """
-  Runtime source to write into modules created by this SDK.
-
-  Elixir has no built-in engine runtime, so new modules point at this
-  repository's build-only runtime module.
-  """
-  pub targetRuntime: String! { "github.com/dagger/elixir-sdk/runtime" }
 
   """
   Return init templates tracked by this module.
@@ -112,14 +108,13 @@ type ElixirSdk {
   Generate one Elixir SDK scope.
 
   `ws.cwd` is the scope the engine persisted for this SDK. A scope without a
-  `dagger-module.toml` is a module being created: the selected template is
-  rendered into it and a manifest pointing at this SDK's runtime is written
-  before generation. An existing manifest is left alone, so a module keeps
-  whatever dependencies and engine version it already declares.
+  module config is a module being created: the selected template's files that
+  the scope does not have are added before generation.
 
-  Generation itself vendors the Elixir SDK and the API bindings generated from
-  the module's own schema into `<module source>/dagger_sdk`. The engine orders
-  the calls, generating a module's local dependencies before the module itself.
+  Generation vendors the Elixir SDK and the API bindings generated for the
+  target release into `<module>/dagger_sdk`, with the module's generated Dang
+  entrypoint, and writes the module's manifest. The engine orders the calls,
+  generating a module's local dependencies before the module itself.
 
   If the generate skip marker is present at or above the scope, the scope is
   left untouched.
@@ -136,51 +131,39 @@ type ElixirSdk {
     } else if (!isModule) {
       ws
     } else {
-      let initialized = if (exists(ws, "dagger-module.toml")) {
+      let release = target("module " + JSON.encode(name))
+      let seeded = if (exists(ws, "dagger-module.toml") or exists(ws, "dagger.json")) {
         ws
       } else {
-        initializedModule(ws, name, target("module " + JSON.encode(name)))
+        seededModule(ws, name)
       }
 
       Mod(
         rootPath: normalizePath(ws.cwd),
-        ws: initialized,
+        ws: seeded,
         skipGenerateFilename: skipGenerateFilename,
-      ).generatedWorkspace(initialized)
+        targetVersion: release,
+        givenName: name,
+      ).generatedWorkspace(seeded)
     }
   }
 
   """
-  Seed a new module in `ws.cwd`: the selected template plus the manifest naming
-  this SDK's runtime.
-
-  The engine validates that a `dagger-module.toml` exists at the scope once
-  `generateScope` returns, so unlike the legacy `initModule` path this writes it
-  rather than leaving it to the engine.
+  Seed a new module in `ws.cwd` with the files of the selected template that
+  it does not have.
   """
-  let initializedModule(ws: Workspace!, name: String!, engineVersion: String!): Workspace! {
+  let seededModule(ws: Workspace!, name: String!): Workspace! {
     let selectedTemplate = if (template == "") { "default" } else { template }
 
     if (currentModule.source.exists("templates/" + selectedTemplate) == false) {
       raise "unknown init template: " + template
     } else {
-      ws
-        .withDirectory(".", renderedTemplate(name, selectedTemplate))
-        .withNewFile("dagger-module.toml", moduleManifest(name, engineVersion))
+      let rendered = renderedTemplate(name, selectedTemplate)
+      rendered
+        .glob("**")
+        .filter { path => path.hasSuffix("/") == false and exists(ws, path) == false }
+        .reduce(ws) { seeded, path => seeded.withFile(path, rendered.file(path)) }
     }
-  }
-
-  """
-  The manifest written for a module this SDK creates.
-
-  Elixir has no engine-bundled runtime, so `[runtime] source` names this
-  repository's build-only runtime module rather than a short name.
-  """
-  let moduleManifest(name: String!, engineVersion: String!): String! {
-    "name = " + JSON.encode(name) + "\n" +
-      "engineVersion = " + JSON.encode(engineVersion) + "\n\n" +
-      "[runtime]\n" +
-      "  source = " + JSON.encode(targetRuntime) + "\n"
   }
 
   """
@@ -241,6 +224,8 @@ type ElixirSdk {
       rootPath: modPath,
       ws: ws,
       skipGenerateFilename: skipGenerateFilename,
+      targetVersion: target("the module at " + modPath),
+      givenName: "",
     )
   }
 

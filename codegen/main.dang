@@ -13,8 +13,8 @@ let zigInstallScript = "set -eu; version=$1; arch=$(uname -m); case \"$arch\" in
 The Elixir SDK's code generator, `dagger_codegen`: a Zig program that renders the
 Elixir API bindings from a Dagger introspection schema.
 
-The SDK module and its runtime depend on this module and run `generate`, which
-builds the generator from this source.
+The SDK module depends on this module and runs `generate`, which builds the
+generator from this source.
 """
 type Codegen {
   """

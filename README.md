@@ -15,8 +15,9 @@ module's dependencies or its required engine version — are owned by the core C
 
 | Path | What it is |
 | --- | --- |
-| `elixir-sdk.dang`, `mod.dang`, `template.dang` | The SDK contract module — `findClientRoot`, `generateScope`, and `targetRuntime` |
-| `runtime/` | The module runtime new Elixir modules reference. Build-only; see [its README](./runtime/README.md) |
+| `elixir-sdk.dang`, `mod.dang`, `template.dang` | The SDK contract module — `findClientRoot` and `generateScope` |
+| `build.dang` | How a module builds; generation copies it into each module's entrypoint |
+| `runtime/` | The runtime of modules created before the generated entrypoint. See [its README](./runtime/README.md) |
 | `sdk/` | The Elixir client library (`dagger` on Hex) |
 | `codegen/` | The code generator, written in Zig, and the module that builds and tests it. See [its README](./codegen/README.md) |
 | `templates/` | Starter templates for `dagger module init elixir` |
@@ -44,9 +45,9 @@ dagger generate
 ```
 
 `dagger module init` registers the scope and then calls `generateScope`, which seeds the
-template, writes `dagger-module.toml`, and vendors the SDK in one step — so the module
-compiles straight away. The explicit `dagger generate` above is only needed to pick up later
-schema changes.
+template, vendors the SDK, writes the module's Dang entrypoint and its `dagger-module.toml`
+in one step — so the module runs straight away. The explicit `dagger generate` above is only
+needed after a change to the module's functions.
 
 Pick a starter with `--template`:
 
@@ -78,11 +79,11 @@ For every Elixir SDK module visible from your current directory:
 dagger generate
 ```
 
-Generation vendors the Elixir SDK, together with the API bindings generated from your
-engine's schema, into `<module source>/dagger_sdk/` — next to the `mix.exs` that depends on
-it, which is the module's source directory rather than the directory holding its config when
-the two differ. **Commit it** — the runtime builds from the committed sources and never
-regenerates them.
+Generation vendors the Elixir SDK, together with the API bindings generated for the target
+Dagger release, into `<module>/dagger_sdk/`, next to the `mix.exs` that depends on it. It
+writes the module's Dang entrypoint into `dagger_sdk/entrypoint/` and names it in
+`dagger-module.toml`. **Commit `dagger_sdk/`**: the module builds from the committed sources,
+and a call runs no code generation.
 
 To exclude a directory tree from bulk generation, drop an empty
 `.dagger-elixir-sdk-skip-generate` file at or above the module root:

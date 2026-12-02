@@ -19,8 +19,21 @@ type Mod {
   let skipGenerateFilename: String!
 
   """
-  Directory the vendored SDK is written to, relative to the module's source
-  directory — where the module's `mix.exs` sits and depends on it by path.
+  The Dagger release generation targets: the API view of the vendored
+  bindings, the module process's DAGGER_CLIENT_VERSION and the Dagger version
+  of the entrypoint's dang.toml.
+  """
+  let targetVersion: String!
+
+  """
+  The module's name, empty to read it from its manifest.
+  """
+  let givenName: String!
+
+  """
+  Directory the vendored SDK is written to, relative to the module root —
+  where the module's `mix.exs` sits and depends on it by path. The generated
+  entrypoint is its `entrypoint/` directory.
   """
   let genDir: String! = "dagger_sdk"
 
@@ -51,8 +64,10 @@ type Mod {
   }
 
   """
-  Generate this module: vendor the Elixir SDK and the API bindings generated from
-  the module's schema into `<module source>/dagger_sdk`.
+  Generate this module: vendor the Elixir SDK and the API bindings generated
+  for the target release into `dagger_sdk/`, with the module's generated Dang
+  entrypoint in `dagger_sdk/entrypoint/`, and name the entrypoint in the
+  module's manifest.
 
   If the generate skip marker is present, the changeset is empty.
   """
@@ -61,7 +76,7 @@ type Mod {
   }
 
   """
-  Return `into` with this module's vendored SDK and API bindings applied.
+  Return `into` with this module generated.
 
   Staging through the workspace rather than diffing directories hands the
   changeset's cwd measurement to the engine, so a generate driven from a
@@ -74,9 +89,8 @@ type Mod {
   before it makes generating N modules cost N² instead of N. See
   `bench/generate`.
 
-  The dependency closure no longer has to be staged here. The engine builds the
-  generation graph and calls `generateScope` for a module's local dependencies
-  before the module itself, so `ws` already carries their bindings.
+  A module on this SDK's earlier runtime moves to the generated entrypoint. A
+  module whose manifest declares what the entrypoint cannot carry is refused.
 
   If the generate skip marker is present, `into` comes back untouched.
   """
@@ -84,17 +98,14 @@ type Mod {
     if (skipGenerate) {
       into
     } else {
-      # rootPath is workspace-root-relative, so anchor it at "/" before passing it
-      # to the cwd-relative Workspace.moduleSource.
-      let modSource = ws.moduleSource("/" + rootPath)
-      let vendored = vendoredSdk(modSource.introspectionSchemaJson)
-      # Anchored at the module's source directory, not at its root: the two
-      # differ when the module config points its source elsewhere, and it is the
-      # source directory that holds the `mix.exs` depending on `./dagger_sdk` —
-      # and where the runtime looks for it.
-      let genPath = "/" + joinPath(joinPath(rootPath, sourceOffset(modSource)), genDir)
-
-      into.withoutDirectory(genPath).withNewDirectory(genPath, vendored)
+      if (objections.length > 0) {
+        raise "the module at " + rootPath + " cannot move to the generated entrypoint, because its manifest declares " + objections.join("; ")
+      }
+      let genPath = "/" + joinPath(rootPath, genDir)
+      let written = into
+        .withoutDirectory(genPath)
+        .withNewDirectory(genPath, vendored.withDirectory("entrypoint", entrypoint))
+      withGitVisibility(withManifest(withConfig(written))).withWorkdir("." + into.cwd)
     }
   }
 
@@ -111,11 +122,8 @@ type Mod {
   and the licence. Everything dev-only stays out: the codegen project (a module
   never regenerates its own SDK), the test suite, and the changelog history.
 
-  The checked-in bindings are then replaced by ones generated from this module's
-  own schema.
-
-  Kept in step with vendoredSdk in runtime/main.dang, which builds the same
-  directory on the fly when an ungenerated module is loaded.
+  The checked-in bindings are then replaced by ones generated for the target
+  release.
   """
   let vendoredSdk(introspectionJSON: File!): Directory! {
     sdkSourceDir
@@ -124,27 +132,188 @@ type Mod {
       .withDirectory("lib/dagger/gen", codegen.generate(introspectionJson: introspectionJSON))
   }
 
-  """
-  The module's source directory, relative to the module root.
+  let vendored: Directory! {
+    vendoredSdk(coreSchema)
+  }
 
-  Usually "." — the two differ when the module config points its source
-  elsewhere, as a `dagger-module.toml` at a project root does with
-  `source = ".dagger"`, and as a legacy `dagger.json` does with
-  `"source": ".dagger"`. `sourceRootSubpath` (the directory holding the config)
-  and `sourceSubpath` (the directory holding the source) are both relative to
-  the module's context directory, so their difference is the offset from the
-  module root whatever that context directory happens to be.
   """
-  let sourceOffset(modSource: ModuleSource!): String! {
-    let root = normalizePath(modSource.sourceRootSubpath)
-    let sub = normalizePath(modSource.sourceSubpath)
-    if (sub == root) {
-      "."
-    } else if (root == ".") {
-      sub
+  The core API's schema in the target release's view, from a module that
+  declares that release and nothing else.
+  """
+  let coreSchema: File! {
+    directory
+      .withNewFile(
+        "dagger-module.toml",
+        "name = \"elixir-sdk-core\"\nengineVersion = " + JSON.encode(targetVersion) + "\n\n[runtime]\nsource = \"dang\"\n",
+      )
+      .asModuleSource
+      .introspectionSchemaJson
+  }
+
+  """
+  The module's `types.dang` and `main.dang`, which the module renders from its
+  own declarations in its build, beside the build itself.
+  """
+  let entrypoint: Directory! {
+    let root = if (rootPath == ".") { "/" } else { "/" + rootPath }
+    let source = ws
+      .directory(root, exclude: [genDir, "_build", "deps"])
+      .withDirectory(genDir, vendored)
+    let write = "Dagger.Mod.Entrypoint.write(" + toElixirModuleName(moduleName) + ", \"/dagger/entrypoint\", " + JSON.encode(targetVersion) + ")"
+    ElixirModuleBuild(source: source).built
+      .withExec(["dagger-module", "-e", write], disableDaggerInDagger: true)
+      .directory("/dagger/entrypoint")
+      .withNewFile("build.dang", "# Code generated by dagger. DO NOT EDIT.\n\n" + currentModule.source.file("build.dang").contents)
+  }
+
+  """
+  Write `dagger_sdk/entrypoint/dang.toml`, keeping the settings of the one
+  generation replaced.
+  """
+  let withConfig(target: Workspace!): Workspace! {
+    let path = joinPath(rootPath, genDir + "/entrypoint/dang.toml")
+    let existing = ws.directory("/", include: [path])
+    sdkHelpers.dangConfig(loadToml: if (existing.exists(path)) { existing.file(path) } else { null })
+      .withVersion("2.1")
+      .withDaggerImport(name: "Dagger", version: targetVersion)
+      .generate(target.withWorkdir(joinPath(rootPath, genDir + "/entrypoint")))
+  }
+
+  """
+  Write the manifest of a module on the generated entrypoint: its name and the
+  entrypoint. A legacy `dagger.json` goes.
+  """
+  let withManifest(target: Workspace!): Workspace! {
+    sdkHelpers.moduleManifest
+      .withName(name: moduleName)
+      .withDangEntrypoint(source: "./" + genDir + "/entrypoint")
+      .generate(target.withWorkdir(rootPath), lock: false, legacyJson: false)
+  }
+
+  """
+  The engine reads the entrypoint from the module's files, which `.gitignore`
+  filters, so `dagger_sdk/` and its contents are re-included last, unless the
+  module's `.gitignore` already ends that way. A later rule overrides an
+  earlier one, so the user's rules stay as they are. A rule in a directory
+  above the module still applies.
+  """
+  let withGitVisibility(target: Workspace!): Workspace! {
+    let existing = if (fileExists(".gitignore")) { contentsOf(".gitignore") } else { "" }
+    let rules = existing.split("\n").map { line => line.trimSpace }.filter { line => line != "" and line.hasPrefix("#") == false }
+    let reinclusion = "!/" + genDir + "/\n!/" + genDir + "/**"
+    if (rules.length == 0 or rules.takeLast(2).join("\n") == reinclusion) {
+      target
     } else {
-      sub.trimPrefix(root + "/")
+      let separator = if (existing.hasSuffix("\n")) { "" } else { "\n" }
+      target.withNewFile("/" + joinPath(rootPath, ".gitignore"), existing + separator + reinclusion + "\n")
     }
+  }
+
+  let fileExists(path: String!): Boolean! {
+    let rooted = joinPath(rootPath, path)
+    ws.directory("/", include: [rooted]).exists(rooted)
+  }
+
+  let contentsOf(path: String!): String! {
+    let rooted = joinPath(rootPath, path)
+    ws.directory("/", include: [rooted]).file(rooted).contents
+  }
+
+  let moduleName: String! {
+    if (givenName != "") { givenName } else { stringField(manifest, "name") }
+  }
+
+  """
+  The module's manifest as JSON: `dagger-module.toml`, else a legacy
+  `dagger.json`, else an empty object for a module being created.
+  """
+  let manifest: Dagger.JSONValue! {
+    let toml = joinPath(rootPath, "dagger-module.toml")
+    let legacy = joinPath(rootPath, "dagger.json")
+    let dir = ws.directory("/", include: [toml, legacy])
+    let raw = if (dir.exists(toml)) {
+      JSON.encode(TOML.decode(dir.file(toml).contents))
+    } else if (dir.exists(legacy)) {
+      dir.file(legacy).contents
+    } else {
+      "{}"
+    }
+    json.withContents((raw :: Dagger.JSON!))
+  }
+
+  """
+  What the manifest declares that a module on the generated entrypoint cannot
+  carry. A module on this SDK's runtime moves: its runtime and engineVersion
+  give way to the entrypoint and its dang.toml.
+  """
+  let objections: [String!]! {
+    manifest.fields.filter { key => movable(key) == false }.map { key => objection(key) }
+  }
+
+  let movable(key: String!): Boolean! {
+    if (key == "name" or key == "engineVersion") {
+      true
+    } else if (key == "runtime" or key == "sdk") {
+      let source = runtimeSource(key)
+      source == "elixir" or source.hasPrefix("github.com/dagger/elixir-sdk/runtime")
+    } else if (key == "source") {
+      normalizePath(stringField(manifest, "source")) == "."
+    } else if (key == "entrypoint") {
+      let declared = manifest.field(["entrypoint"])
+      stringField(declared, "kind") == "dang" and normalizePath(stringField(declared, "source")) == genDir + "/entrypoint"
+    } else {
+      false
+    }
+  }
+
+  let objection(key: String!): String! {
+    if (key == "runtime" or key == "sdk") {
+      key + " " + JSON.encode(runtimeSource(key)) + ", which is not this SDK's"
+    } else if (key == "dependencies") {
+      "dependencies, which the generated entrypoint does not load"
+    } else if (key == "include" or key == "exclude") {
+      key + ", while the generated entrypoint builds the module's whole directory"
+    } else if (key == "source") {
+      "source " + JSON.encode(stringField(manifest, "source")) + ", while the generated entrypoint builds from the module's own directory"
+    } else if (key == "entrypoint") {
+      "an entrypoint this SDK did not write"
+    } else {
+      key + ", which the generated entrypoint has no equivalent of"
+    }
+  }
+
+  """
+  The source a manifest's runtime or legacy sdk names: a table's `source`, or
+  the string a legacy `dagger.json` may give instead.
+  """
+  let runtimeSource(key: String!): String! {
+    let declared = manifest.field([key])
+    if (toString(declared.contents).hasPrefix("\"")) { declared.asString } else { stringField(declared, "source") }
+  }
+
+  let stringField(value: Dagger.JSONValue!, name: String!): String! {
+    if (value.fields.contains(name)) { value.field([name]).asString } else { "" }
+  }
+
+  """
+  Convert a Dagger module name into an Elixir module name ("my-module" ->
+  "MyModule").
+
+  Kept byte-for-byte in step with elixirModuleName in
+  helpers/render-template/main.go: this names the module the entrypoint
+  describes, that one derives the `defmodule` name at init time, and a
+  divergence means the entrypoint names a module that does not exist.
+  """
+  let toElixirModuleName(name: String!): String! {
+    name
+      .replaceMatches(`([A-Z]+)([A-Z][a-z])`, with: "$1_$2")
+      .replaceMatches(`([a-z0-9])([A-Z])`, with: "$1_$2")
+      .replaceMatches(`[^A-Za-z0-9]+`, with: "_")
+      .trim("_")
+      .toLower
+      .split("_")
+      .map { word => word.rewriteMatches(`^.`) { first => first.string.toUpper } }
+      .join("")
   }
 
   """

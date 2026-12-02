@@ -31,10 +31,9 @@ in-process.
 
 ## Built from source
 
-`dagger generate` and the module runtime build the generator from this directory:
-the SDK module and the runtime depend on this module and call its `generate`. The
-build is cached on this source, so a change to the generator takes effect at the
-next generation.
+`dagger generate` builds the generator from this directory: the SDK module depends
+on this module and calls its `generate`. The build is cached on this source, so a
+change to the generator takes effect at the next generation.
 
 ## Layout
 

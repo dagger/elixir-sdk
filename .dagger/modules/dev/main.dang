@@ -5,14 +5,15 @@ pub description = "Develop the Dagger Elixir SDK"
 Dev tooling for this repository: lint and test the Elixir client library, and
 keep the pinned Elixir image in step with the module runtime.
 
-Module scaffolding, code generation for user modules, and the module runtime are
-not here — they live in the root module (`elixir-sdk.dang`, `mod.dang`) and
-`runtime/main.dang`. The code generator has its own module in `codegen/`.
+Module scaffolding, code generation for user modules, and the module build are
+not here — they live in the root module (`elixir-sdk.dang`, `mod.dang`,
+`build.dang`) and `runtime/main.dang`. The code generator has its own module
+in `codegen/`.
 """
 type Dev {
   """
   Elixir image the checks run on. `syncImage` propagates this to the module
-  runtime, which pins the same image.
+  build and the earlier runtime, which pin the same image.
   """
   pub baseImage: String! = "elixir:1.20.5-otp-29-alpine@sha256:4d35769da01630e0e623a439a6487b892f724b8698bd98fbefdd487048e5f909"
 
@@ -62,11 +63,11 @@ type Dev {
   """
   Pin the same Elixir image everywhere it appears.
 
-  The image is declared in two places that must agree: this module and the module
-  runtime. Set `baseImage` and run this to propagate it.
+  The image is declared in places that must agree: this module, the module
+  build and the earlier runtime. Set `baseImage` and run this to propagate it.
   """
   pub syncImage: Changeset! {
-    let paths = ["runtime/main.dang"]
+    let paths = ["build.dang", "runtime/main.dang"]
     let before = ws.directory("/", include: paths)
 
     paths

@@ -1,6 +1,6 @@
 let modSourceDirPath = "/src"
 let genDir = "dagger_sdk"
-let elixirImage = "elixir:1.20.1-otp-29-alpine@sha256:f50894ff69b0d07b310fe9c97b48b3475568ecccb7f0ccd7c350a789feb395a3"
+let elixirImage = "elixir:1.20.5-otp-29-alpine@sha256:4d35769da01630e0e623a439a6487b892f724b8698bd98fbefdd487048e5f909"
 
 # Prebuilt code generator image, published from codegen/ by
 # `dagger call codegen publish` and pinned by digest. `dagger call codegen pin`

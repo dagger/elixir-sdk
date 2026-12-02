@@ -87,7 +87,7 @@ type Mod {
       # rootPath is workspace-root-relative, so anchor it at "/" before passing it
       # to the cwd-relative Workspace.moduleSource.
       let modSource = ws.moduleSource("/" + rootPath)
-      let vendored = vendoredSdk(modSource.introspectionSchemaJSON)
+      let vendored = vendoredSdk(modSource.introspectionSchemaJson)
       # Anchored at the module's source directory, not at its root: the two
       # differ when the module config points its source elsewhere, and it is the
       # source directory that holds the `mix.exs` depending on `./dagger_sdk` —

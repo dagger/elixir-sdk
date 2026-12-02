@@ -246,7 +246,7 @@ type ElixirSdk {
       .file(configPath)
       .search(pattern: pattern, multiline: true, dotall: true, limit: 1)
       .{{id}}
-      .length > 0 rescue { err: Error => false }
+      .length > 0 rescue { err: Error! => false }
   }
 
   let validateConfig(ws: Workspace!, base: String!, filename: String!, pattern: String!, requestedPath: String!): String! {

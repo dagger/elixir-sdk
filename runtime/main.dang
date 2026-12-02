@@ -151,8 +151,8 @@ let invokeExpression(workdir: String!, module: String!): String! {
 Convert a Dagger module name into an Elixir application name ("my-module" ->
 "my_module").
 
-Kept byte-for-byte in step with elixirAppName in
-helpers/render-template/main.go, which derives the same name at init time.
+It must not change: it derives the name the templates of earlier releases
+gave a module when it was created.
 """
 let toElixirApplicationName(name: String!): String! {
   name
@@ -167,10 +167,9 @@ let toElixirApplicationName(name: String!): String! {
 Convert a Dagger module name into an Elixir module name ("my-module" ->
 "MyModule").
 
-Kept byte-for-byte in step with elixirModuleName in
-helpers/render-template/main.go: this derives the entrypoint's module name at
-call time, that one derives the `defmodule` name at init time, and a divergence
-means the entrypoint names a module that does not exist.
+It must not change: it derives the `defmodule` name the templates of earlier
+releases gave a module when it was created, and a divergence means the
+entrypoint names a module that does not exist.
 """
 let toElixirModuleName(name: String!): String! {
   toElixirApplicationName(name)

@@ -5,8 +5,15 @@ introspection schema. Written in Zig 0.16; no dependencies.
 
 ```sh
 zig build -Doptimize=ReleaseSafe
-zig-out/bin/dagger_codegen generate --outdir <dir> --introspection <introspection.json>
+zig-out/bin/dagger_codegen generate --outdir <dir> --introspection <introspection.json> [--names <names.json>]
+zig-out/bin/dagger_codegen identifiers --introspection <introspection.json> --output <identifiers.json>
 ```
+
+`identifiers` lists the schema's type, field, argument and input field names.
+The SDK module asks the engine for the snake_case of each, at the target
+release's rules, and passes them to `generate` as the names file:
+`{"names": [...], "snake": [...]}`. A name the file lacks is styled by the
+generator's own rules.
 
 The generator lays the Elixir code out itself, following `mix format`'s style, so
 its output needs no formatter pass.

@@ -7,6 +7,11 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+/// The engine's snake_case of the schema names it was asked for, from the
+/// names file `generate --names` reads. Filled before any thread starts and
+/// only read afterwards. A name it lacks is styled by `underscore`.
+pub var engine_names: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
+
 /// Module name for a GraphQL type, e.g. `CacheVolume` -> `Dagger.CacheVolume`.
 pub fn module(a: Allocator, name: []const u8) ![]const u8 {
     const n = if (std.mem.eql(u8, name, "Query")) "Client" else name;
@@ -18,19 +23,19 @@ pub fn module(a: Allocator, name: []const u8) ![]const u8 {
 
 /// Variable (and file) name for a GraphQL type, e.g. `CacheVolume` -> `cache_volume`.
 pub fn variable(a: Allocator, name: []const u8) ![]const u8 {
-    return underscore(a, if (std.mem.eql(u8, name, "Query")) "Client" else name);
+    const n = if (std.mem.eql(u8, name, "Query")) "Client" else name;
+    return engine_names.get(n) orelse underscore(a, n);
 }
 
 /// Function name for a GraphQL field, e.g. `withEnvVariable` -> `with_env_variable`.
 pub fn function(a: Allocator, name: []const u8) ![]const u8 {
-    const folded = try normalizeAcronym(a, name);
-    const escaped = if (isReserved(folded)) try std.mem.concat(a, u8, &.{ folded, "_" }) else folded;
-    const underscored = try underscore(a, escaped);
+    const underscored = engine_names.get(name) orelse try underscore(a, try normalizeAcronym(a, name));
+    const escaped = if (isReserved(underscored)) try std.mem.concat(a, u8, &.{ underscored, "_" }) else underscored;
     // Elixir spells predicates `foo?`, not `is_foo`.
-    if (std.mem.startsWith(u8, underscored, "is_")) {
-        return std.mem.concat(a, u8, &.{ underscored[3..], "?" });
+    if (std.mem.startsWith(u8, escaped, "is_")) {
+        return std.mem.concat(a, u8, &.{ escaped[3..], "?" });
     }
-    return underscored;
+    return escaped;
 }
 
 const reserved_words = [_][]const u8{

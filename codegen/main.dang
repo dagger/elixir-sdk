@@ -122,13 +122,27 @@ type Codegen {
 
   """
   Render the Elixir API bindings for an introspection schema with the generator
-  built from this source, laid out as `lib/dagger/gen`.
+  built from this source, laid out as `lib/dagger/gen`. A names file, from
+  `identifiers`, gives the engine's snake_case of the schema's names.
   """
-  pub generate(introspectionJson: File!): Directory! {
+  pub generate(introspectionJson: File!, names: File = null): Directory! {
+    let schema = image(defaultPlatform).withMountedFile("/schema.json", introspectionJson)
+    let args = ["/dagger_codegen", "generate", "--outdir", "/gen", "--introspection", "/schema.json"]
+    if (names == null) {
+      schema.withExec(args).directory("/gen")
+    } else {
+      schema.withMountedFile("/names.json", names).withExec(args + ["--names", "/names.json"]).directory("/gen")
+    }
+  }
+
+  """
+  The names of an introspection schema that `generate` styles, as a JSON array.
+  """
+  pub identifiers(introspectionJson: File!): File! {
     image(defaultPlatform)
       .withMountedFile("/schema.json", introspectionJson)
-      .withExec(["/dagger_codegen", "generate", "--outdir", "/gen", "--introspection", "/schema.json"])
-      .directory("/gen")
+      .withExec(["/dagger_codegen", "identifiers", "--introspection", "/schema.json", "--output", "/identifiers.json"])
+      .file("/identifiers.json")
   }
 
   """

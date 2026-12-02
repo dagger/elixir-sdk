@@ -125,13 +125,34 @@ defmodule Dagger.Mod.EntrypointTest do
     assert main =~ ~S|"Dagger.Mod.call(Deps.A, \"/dagger/result.json\")"|
   end
 
-  test "write/3 writes types.dang and main.dang" do
-    output = Path.join(System.tmp_dir!(), "entrypoint-#{System.unique_integer([:positive])}")
-    on_exit(fn -> File.rm_rf!(output) end)
+  describe "objects/2 and write/4" do
+    setup do
+      output = Path.join(System.tmp_dir!(), "entrypoint-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf!(output) end)
+      %{output: output}
+    end
 
-    Entrypoint.write(EmptyArgs, output, "v1.0.0-beta.31")
+    test "objects/2 lists the objects the application declares", %{output: output} do
+      path = Path.join(output, "objects.json")
+      Entrypoint.objects(:dagger, path)
 
-    assert File.read!(Path.join(output, "types.dang")) == Entrypoint.render_types(EmptyArgs)
-    assert File.read!(Path.join(output, "main.dang")) =~ "implements ModuleEntrypoint"
+      objects = JSON.decode!(File.read!(path))
+      assert "EmptyArgs" in objects
+      assert "DocObjectsChild" in objects
+      refute "SimpleEnum" in objects
+    end
+
+    test "write/4 writes the main object's types.dang and main.dang", %{output: output} do
+      Entrypoint.write(:dagger, "EmptyArgs", output, "v1.0.0-beta.31")
+
+      assert File.read!(Path.join(output, "types.dang")) == Entrypoint.render_types(EmptyArgs)
+      assert File.read!(Path.join(output, "main.dang")) =~ "Dagger.Mod.call(EmptyArgs,"
+    end
+
+    test "write/4 refuses an object the application does not declare", %{output: output} do
+      assert_raise RuntimeError, ~r/declares no object named "Nope"/, fn ->
+        Entrypoint.write(:dagger, "Nope", output, "v1.0.0-beta.31")
+      end
+    end
   end
 end

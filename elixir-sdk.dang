@@ -135,7 +135,7 @@ type ElixirSdk {
       let seeded = if (exists(ws, "dagger-module.toml") or exists(ws, "dagger.json")) {
         ws
       } else {
-        seededModule(ws, name)
+        seededModule(ws, name, release)
       }
 
       Mod(
@@ -152,13 +152,13 @@ type ElixirSdk {
   Seed a new module in `ws.cwd` with the files of the selected template that
   it does not have.
   """
-  let seededModule(ws: Workspace!, name: String!): Workspace! {
+  let seededModule(ws: Workspace!, name: String!, release: String!): Workspace! {
     let selectedTemplate = if (template == "") { "default" } else { template }
 
     if (currentModule.source.exists("templates/" + selectedTemplate) == false) {
       raise "unknown init template: " + template
     } else {
-      let rendered = renderedTemplate(name, selectedTemplate)
+      let rendered = renderedTemplate(name, selectedTemplate, release)
       rendered
         .glob("**")
         .filter { path => path.hasSuffix("/") == false and exists(ws, path) == false }
@@ -230,20 +230,25 @@ type ElixirSdk {
   }
 
   """
-  Render an Elixir template with the requested module name.
+  Render an Elixir template for the module name: the engine's name for the
+  module's main object, by the rules of `release`, names its Elixir module, and
+  its snake_case the application and the main file. Files ending in `.tmpl` are
+  rendered and lose the suffix; the others are copied.
   """
-  let renderedTemplate(name: String!, templateName: String!): Directory! {
-    container
-      .from("golang:1.25-alpine")
-      .withoutEntrypoint
-      .withMountedCache("/go/pkg/mod", cacheVolume("go-mod"))
-      .withMountedCache("/root/.cache/go-build", cacheVolume("go-build"))
-      .withDirectory("/helper", currentModule.source.directory("helpers/render-template"))
-      .withDirectory("/template", currentModule.source.directory("templates/" + templateName))
-      .withWorkdir("/helper")
-      .withExec(["go", "build", "-o", "/usr/local/bin/render-template", "."])
-      .withExec(["render-template", name, "/template", "/rendered"])
-      .directory("/rendered")
+  let renderedTemplate(name: String!, templateName: String!, release: String!): Directory! {
+    let source = currentModule.source.directory("templates/" + templateName)
+    let rules = naming(version: release)
+    let moduleType = rules.module(name: name).typeNames(names: [name])[0] ?? ""
+    let app = rules.formatIdentifiers(names: [name], casing: Casing.SNAKE)[0] ?? ""
+    source.glob("**").filter { path => path.hasSuffix("/") == false }.reduce(directory) { rendered, path =>
+      let contents = source.file(path).contents
+      let written = if (path.hasSuffix(".tmpl")) {
+        contents.replace("{{ .ModuleType }}", moduleType).replace("{{ .ModulePackage }}", app)
+      } else {
+        contents
+      }
+      rendered.withNewFile(path.trimSuffix(".tmpl").replace("{{.ModulePackage}}", app), written)
+    }
   }
 
   let normalizePath(path: String!): String! {

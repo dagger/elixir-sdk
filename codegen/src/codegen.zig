@@ -9,7 +9,7 @@ pub const parser = @import("parser.zig");
 pub const Bump = @import("Bump.zig");
 pub const render = @import("render.zig").render;
 const renderer = @import("render.zig");
-const naming = @import("naming.zig");
+pub const naming = @import("naming.zig");
 
 pub fn parse(a: Allocator, json: []const u8) !introspection.Schema {
     return parser.schema(a, json);
@@ -69,6 +69,32 @@ fn fieldLess(_: void, l: introspection.Field, r: introspection.Field) bool {
 
 fn inputLess(_: void, l: introspection.InputValue, r: introspection.InputValue) bool {
     return std.mem.lessThan(u8, l.name, r.name);
+}
+
+/// The names the generator styles: each emittable type's, and its fields',
+/// their arguments' and its input fields', each once.
+pub fn identifiers(a: Allocator, schema: introspection.Schema) ![]const []const u8 {
+    var seen: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (schema.types) |t| {
+        if (!isEmittable(t.name)) continue;
+        try seen.put(a, t.name, {});
+        for (t.fields orelse &.{}) |f| {
+            try seen.put(a, f.name, {});
+            for (f.args) |arg| try seen.put(a, arg.name, {});
+        }
+        for (t.inputFields orelse &.{}) |iv| try seen.put(a, iv.name, {});
+    }
+    return seen.keys();
+}
+
+/// Read a names file, `{"names": [...], "snake": [...]}`: each schema name, and
+/// the engine's snake_case of it at the same index.
+pub fn loadNames(a: Allocator, json: []const u8) !void {
+    const Names = struct { names: []const []const u8, snake: []const []const u8 };
+    const file = try std.json.parseFromSliceLeaky(Names, a, json, .{});
+    if (file.names.len != file.snake.len) return error.InvalidNamesFile;
+    try naming.engine_names.ensureTotalCapacity(a, file.names.len);
+    for (file.names, file.snake) |name, snake| naming.engine_names.putAssumeCapacity(name, snake);
 }
 
 /// Render one type's raw source into `w`.

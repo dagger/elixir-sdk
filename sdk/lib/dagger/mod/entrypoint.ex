@@ -99,14 +99,34 @@ defmodule Dagger.Mod.Entrypoint do
   '''
 
   @doc """
-  Write `types.dang` and `main.dang` into `output` for the module whose main
-  object is `module`, with its process asking the engine for the API of
-  `client_version`.
+  Write to `output`, as JSON, the names of the objects `app` declares: the
+  candidates the engine picks the module's main object from.
   """
-  def write(module, output, client_version) do
+  def objects(app, output) do
+    File.mkdir_p!(Path.dirname(output))
+    File.write!(output, JSON.encode!(Enum.map(object_modules(app), & &1.__object__(:name))))
+  end
+
+  @doc """
+  Write `types.dang` and `main.dang` into `output` for the module whose main
+  object is `app`'s object named `main_object`, with its process asking the
+  engine for the API of `client_version`.
+  """
+  def write(app, main_object, output, client_version) do
+    module =
+      Enum.find(object_modules(app), &(&1.__object__(:name) == main_object)) ||
+        raise "#{inspect(app)} declares no object named #{inspect(main_object)}"
+
     File.mkdir_p!(output)
     File.write!(Path.join(output, "types.dang"), render_types(module))
     File.write!(Path.join(output, "main.dang"), render_main(module, client_version))
+  end
+
+  defp object_modules(app) do
+    for module <- Application.spec(app, :modules) || [],
+        Code.ensure_loaded?(module),
+        function_exported?(module, :__object__, 1),
+        do: module
   end
 
   @doc """

@@ -21,7 +21,6 @@ module's dependencies or its required engine version — are owned by the core C
 | `sdk/` | The Elixir client library (`dagger` on Hex) |
 | `codegen/` | The code generator, written in Zig, and the module that builds and tests it. See [its README](./codegen/README.md) |
 | `templates/` | Starter templates for `dagger module init elixir` |
-| `helpers/render-template/` | Go helper that renders a template for a given module name |
 | `.dagger/modules/dev/` | Lint and test tooling for `sdk/` |
 
 ## Install

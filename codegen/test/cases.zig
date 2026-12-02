@@ -17,6 +17,8 @@ pub const Case = struct {
     name: []const u8,
     fixture: []const u8,
     index: []const Stub = &.{},
+    /// The names file's entries: a schema name and the engine's snake_case of it.
+    names: []const [2][]const u8 = &.{},
 };
 
 const objects = [_]Stub{
@@ -35,6 +37,10 @@ pub const all = [_]Case{
         .{ .name = "CacheSharingMode", .kind = .@"enum", .enum_values = &.{ "SHARED", "PRIVATE", "LOCKED" } },
     } },
     .{ .name = "objects/chain-selection", .fixture = "objects/chain-selection" },
+    // A name in the names file wins over `underscore`, whatever it is.
+    .{ .name = "objects/engine-names", .fixture = "objects/chain-selection", .names = &.{
+        .{ "typeDef", "type_definition" },
+    } },
     .{ .name = "objects/list-leaf-nodes", .fixture = "objects/list-leaf-nodes" },
     .{ .name = "objects/execute-leaf-node", .fixture = "objects/execute-leaf-node" },
     .{ .name = "objects/id-arg", .fixture = "objects/id-arg", .index = &objects },

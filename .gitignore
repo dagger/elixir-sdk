@@ -9,9 +9,6 @@ erl_crash.dump
 *.tar
 tmp/
 
-# Go helper build output
-/helpers/*/render-template
-
 # LSP
 .elixir_ls
 .lexical

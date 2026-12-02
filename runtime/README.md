@@ -16,5 +16,5 @@ to run `dagger generate`.
 to the SDK module's `generateScope`.
 
 `toElixirApplicationName` / `toElixirModuleName` in `main.dang` derive the module's Elixir
-name from its Dagger name, as `helpers/render-template/main.go` did when the module was
+name from its Dagger name, as the templates of earlier releases did when the module was
 created.

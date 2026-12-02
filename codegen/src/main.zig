@@ -1,6 +1,7 @@
 //! dagger_codegen in Zig.
 //!
-//!   dagger_codegen generate --outdir DIR --introspection FILE [--jobs N]
+//!   dagger_codegen generate --outdir DIR --introspection FILE [--names FILE] [--jobs N]
+//!   dagger_codegen identifiers --introspection FILE --output FILE
 //!   dagger_codegen bench --introspection FILE [--outdir DIR] [--iterations N]
 //!
 //! `generate` writes laid-out Elixir source, byte-identical to what
@@ -28,8 +29,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
         // A thread takes about as long to start as a small type takes to
         // generate, so beyond a few the extra threads cost more than they save.
         const jobs = if (flag(args, "--jobs")) |s| try std.fmt.parseInt(usize, s, 10) else @min(4, std.Thread.getCpuCount() catch 1);
+        if (flag(args, "--names")) |names| try codegen.loadNames(args_bump.allocator(), try mapFile(io, Io.Dir.cwd(), names));
         try generate(gpa, io, introspection, outdir orelse return usage(), @max(jobs, 1));
         std.process.exit(0);
+    } else if (std.mem.eql(u8, args[1], "identifiers")) {
+        try writeIdentifiers(args_bump.allocator(), io, introspection, flag(args, "--output") orelse return usage());
     } else if (std.mem.eql(u8, args[1], "bench")) {
         const n = if (flag(args, "--iterations")) |s| try std.fmt.parseInt(usize, s, 10) else 50;
         try bench(gpa, io, introspection, outdir, n);
@@ -38,7 +42,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
 fn usage() error{InvalidArguments} {
     std.debug.print(
-        \\usage: dagger_codegen generate --outdir DIR --introspection FILE [--jobs N]
+        \\usage: dagger_codegen generate --outdir DIR --introspection FILE [--names FILE] [--jobs N]
+        \\       dagger_codegen identifiers --introspection FILE --output FILE
         \\       dagger_codegen bench --introspection FILE [--outdir DIR] [--iterations N]
         \\
     , .{});
@@ -60,6 +65,20 @@ fn generate(gpa: std.mem.Allocator, io: Io, path: []const u8, outdir: []const u8
     try cwd.createDirPath(io, outdir);
     const dir = try cwd.openDir(io, outdir, .{});
     try codegen.writeAll(gpa, io, dir, json, jobs);
+}
+
+/// Write the names the generator styles as a JSON array, for the engine to
+/// style them: see `--names`. A GraphQL name needs no escaping in JSON.
+fn writeIdentifiers(a: std.mem.Allocator, io: Io, path: []const u8, output: []const u8) !void {
+    const schema = try codegen.parse(a, try mapFile(io, Io.Dir.cwd(), path));
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(a, '[');
+    for (try codegen.identifiers(a, schema), 0..) |name, i| {
+        if (i > 0) try out.append(a, ',');
+        try out.appendSlice(a, try std.mem.concat(a, u8, &.{ "\"", name, "\"" }));
+    }
+    try out.append(a, ']');
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = output, .data = out.items });
 }
 
 /// Map a file read-only rather than copying it into the heap.

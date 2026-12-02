@@ -15,6 +15,8 @@ pub fn render(a: std.mem.Allocator, c: cases.Case, fixture: []const u8) ![]const
         for (stub.enum_values, values) |name, *v| v.* = .{ .name = name };
         try index.put(a, stub.name, .{ .kind = stub.kind, .enum_values = values });
     }
+    codegen.naming.engine_names = .empty;
+    for (c.names) |entry| try codegen.naming.engine_names.put(a, entry[0], entry[1]);
     var out: std.Io.Writer.Allocating = .init(a);
     try codegen.generate(a, &out.writer, &t, &index);
     return out.written();

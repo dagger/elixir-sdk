@@ -7,3 +7,11 @@ engineVersion = "v1.0.0-0"
 [[dependencies]]
   name = "elixir-sdk"
   source = "../../.."
+
+[[dependencies]]
+  name = "elixir-sdk-runtime"
+  source = "../../../runtime"
+
+[[dependencies]]
+  name = "codegen"
+  source = "../../../codegen"

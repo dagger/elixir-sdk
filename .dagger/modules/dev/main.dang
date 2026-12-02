@@ -13,7 +13,7 @@ in `codegen/`.
 type Dev {
   """
   Elixir image the checks run on. `syncImage` propagates this to the module
-  build and the earlier runtime, which pin the same image.
+  build, the earlier runtime and the e2e harness, which pin the same image.
   """
   pub baseImage: String! = "elixir:1.20.5-otp-29-alpine@sha256:4d35769da01630e0e623a439a6487b892f724b8698bd98fbefdd487048e5f909"
 
@@ -64,10 +64,11 @@ type Dev {
   Pin the same Elixir image everywhere it appears.
 
   The image is declared in places that must agree: this module, the module
-  build and the earlier runtime. Set `baseImage` and run this to propagate it.
+  build, the earlier runtime and the e2e harness. Set `baseImage` and run this to
+  propagate it.
   """
   pub syncImage: Changeset! {
-    let paths = ["build.dang", "runtime/main.dang"]
+    let paths = ["build.dang", "runtime/main.dang", ".dagger/modules/e2e/main.dang"]
     let before = ws.directory("/", include: paths)
 
     paths

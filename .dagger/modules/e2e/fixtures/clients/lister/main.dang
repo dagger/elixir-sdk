@@ -1,0 +1,5 @@
+type Lister {
+  pub greet(name: String! = "world"): String! {
+    "hello " + name
+  }
+}

@@ -10,9 +10,13 @@ The fixtures are sources only, without a manifest, and are intentionally *not*
 registered in the workspace `dagger.toml`, so `dagger generate` leaves them
 alone.
 
-Ported from `core/integration/module_elixir_test.go` in the Dagger monorepo; one
-check per Go test function, with each Go subtest an assertion inside it.
+The checks of a module's behaviour are ported from
+`core/integration/module_elixir_test.go` in the Dagger monorepo; one check per
+Go test function, with each Go subtest an assertion inside it. The others check
+what generation writes.
 """
+let elixirImage = "elixir:1.20.5-otp-29-alpine@sha256:4d35769da01630e0e623a439a6487b892f724b8698bd98fbefdd487048e5f909"
+
 type E2e {
   """
   Workspace-root-relative path of the fixture modules.
@@ -25,12 +29,45 @@ type E2e {
   """
   let fixture(ws: Workspace!, name: String!, timeout: String! = "10m"): ModuleRunner! {
     let path = fixtureRoot + "/" + name
-    let generated = elixirSdk.generateScope(ws.withWorkdir(path), isModule: true, name: name, clients: [])
+    runner(generated(ws, path, name), path, path, timeout)
+  }
+
+  """
+  The workspace, at its root, with the scope at path generated as a module
+  named name, with the SDK's targetVersion setting.
+  """
+  let generated(ws: Workspace!, path: String!, name: String!, targetVersion: String! = "", clients: [ModuleSource!]! = []): Workspace! {
+    elixirSdk(targetVersion: targetVersion)
+      .generateScope(ws.withWorkdir(path), isModule: true, name: name, clients: clients)
+      .withWorkdir(".")
+  }
+
+  """
+  Black-box runner for the module at path of a generated workspace, which sees
+  the workspace's files under view.
+  """
+  let runner(ws: Workspace!, path: String!, view: String!, timeout: String! = "10m"): ModuleRunner! {
     ModuleRunner(
-      workspaceView: generated.directory("/", include: [path + "/**"]),
+      workspaceView: ws.directory("/", include: [view + "/**"]),
       modulePath: path,
       timeout: timeout,
     )
+  }
+
+  """
+  The message generation fails with, or an empty string when it does not fail.
+  """
+  let refusal(generate: Workspace!): String! {
+    let cwd = generate.cwd rescue { err: Error => "failed: " + err.message }
+    if (cwd.hasPrefix("failed: ")) { cwd.trimPrefix("failed: ") } else { "" }
+  }
+
+  let contentsOf(ws: Workspace!, path: String!): String! {
+    ws.directory("/", include: [path]).file(path).contents
+  }
+
+  let exists(ws: Workspace!, path: String!): Boolean! {
+    ws.directory("/", include: [path]).exists(path)
   }
 
   """
@@ -362,12 +399,10 @@ type E2e {
   module's own directory, so generation refuses the module rather than move it.
   """
   pub splitSourceRefusedCheck(ws: Workspace!): Void @check {
-    let refusal = elixirSdk
-      .generateScope(ws.withWorkdir(fixtureRoot + "/split-source"), isModule: true, name: "split-source", clients: [])
-      .cwd rescue { err: Error => err.message }
+    let message = refusal(generated(ws, fixtureRoot + "/split-source", "split-source"))
     assert(
-      refusal.contains("cannot move to the generated entrypoint") and refusal.contains("source \".dagger\""),
-      "a module whose source is not its directory should be refused for its source, got: " + refusal,
+      message.contains("cannot move to the generated entrypoint") and message.contains("source \".dagger\""),
+      "a module whose source is not its directory should be refused for its source, got: " + message,
     )
   }
 
@@ -416,5 +451,176 @@ type E2e {
       stale.matches(`stale-generator.*ERROR`),
       "stale-generator produces changes and should report ERROR:\n" + stale.output
     )
+  }
+
+  """
+  Generation targets v1.0.0-beta.31 by default: the module's dang.toml and its
+  process's client version declare it. The targetVersion setting pins a
+  release from v1.0.0-beta.26, and generation refuses one below it.
+  """
+  pub targetVersionCheck(ws: Workspace!): Void @check {
+    let path = fixtureRoot + "/self-object"
+    let config = path + "/dagger_sdk/entrypoint/dang.toml"
+    let latest = generated(ws, path, "self-object")
+    assert(contentsOf(latest, config).contains("dagger = \"v1.0.0-beta.31\""), "dang.toml should declare the target:\n" + contentsOf(latest, config))
+    assert(
+      contentsOf(latest, path + "/dagger_sdk/entrypoint/main.dang").contains("let clientVersion: String! = \"v1.0.0-beta.31\""),
+      "the module process should ask for the target's API",
+    )
+
+    let pinned = generated(ws, path, "self-object", targetVersion: "v1.0.0-beta.27")
+    assert(contentsOf(pinned, config).contains("dagger = \"v1.0.0-beta.27\""), "dang.toml should declare the pinned release:\n" + contentsOf(pinned, config))
+
+    let message = refusal(generated(ws, path, "self-object", targetVersion: "v1.0.0-beta.25"))
+    assert(message.contains("cannot generate for"), "a release below the floor should be refused, got: " + message)
+  }
+
+  """
+  A new module gets the template, named by the engine's rules, a manifest that
+  names its generated entrypoint and nothing else, and the entrypoint's files.
+  It answers a call, and a second generation changes nothing.
+  """
+  pub generatedEntrypointCheck(ws: Workspace!): Void @check {
+    let path = fixtureRoot + "/http-server"
+    let once = generated(ws.withNewFile("/" + path + "/.keep", ""), path, "http-server")
+    let manifest = contentsOf(once, path + "/dagger-module.toml")
+    assert(
+      manifest.contains("[entrypoint]") and manifest.contains("source = \"./dagger_sdk/entrypoint\"") and manifest.contains("engineVersion") == false,
+      "the manifest should name the generated entrypoint alone:\n" + manifest,
+    )
+    ["main.dang", "types.dang", "build.dang", "dang.toml"].map { file =>
+      assert(exists(once, path + "/dagger_sdk/entrypoint/" + file), "the entrypoint should have " + file)
+    }
+    assert(
+      contentsOf(once, path + "/lib/http_server.ex").contains("defmodule HTTPServer do"),
+      "the template should name the module as the engine names its main object",
+    )
+    assert(generated(once, path, "http-server").changes(once).isEmpty, "a second generation should change nothing")
+
+    runner(once, path, path).assertJsonString(["container-echo", "--string-arg", "hi", "stdout"], "hi\n", "the new module should answer")
+  }
+
+  """
+  A module on this SDK's earlier runtime moves to the generated entrypoint and
+  answers. One with a dependency that no client of its scope provides is
+  refused.
+  """
+  pub migrationCheck(ws: Workspace!): Void @check {
+    let path = fixtureRoot + "/self-object"
+    let runtimeManifest = "name = \"self-object\"\nengineVersion = \"v1.0.0-0\"\n\n[runtime]\n  source = \"github.com/dagger/elixir-sdk/runtime\"\n"
+    let moved = generated(ws.withNewFile("/" + path + "/dagger-module.toml", runtimeManifest), path, "self-object")
+    let manifest = contentsOf(moved, path + "/dagger-module.toml")
+    assert(manifest.contains("[runtime]") == false and manifest.contains("[entrypoint]"), "the runtime should give way to the entrypoint:\n" + manifest)
+    # The fixture's .gitignore ignores /dagger_sdk, which holds the entrypoint.
+    assert(
+      contentsOf(moved, path + "/.gitignore").hasSuffix("!/dagger_sdk/\n!/dagger_sdk/**\n"),
+      "generation should re-include dagger_sdk/ in the module's .gitignore",
+    )
+    runner(moved, path, path).assertJsonString(["foo", "message"], "bar", "the moved module should answer")
+
+    let dependency = runtimeManifest + "\n[[dependencies]]\n  name = \"lister\"\n  source = \"../clients/lister\"\n"
+    let message = refusal(generated(ws.withNewFile("/" + path + "/dagger-module.toml", dependency), path, "self-object"))
+    assert(message.contains("lister, which no client of the scope provides"), "an unprovided dependency should be refused, got: " + message)
+  }
+
+  """
+  The earlier runtime refuses a module without its generated dagger_sdk/, and
+  says to run dagger generate.
+  """
+  pub ungeneratedModuleCheck(ws: Workspace!): Void @check {
+    let source = directory
+      .withNewFile("dagger-module.toml", "name = \"old\"\nengineVersion = \"v1.0.0-0\"\n\n[runtime]\nsource = \"dang\"\n")
+      .asModuleSource
+    let message = {
+      elixirSdkRuntime.moduleRuntime(modSource: source).sync
+      ""
+    } rescue { err: Error => err.message }
+    assert(message.contains("run dagger generate"), "an ungenerated module should be refused, got: " + message)
+  }
+
+  """
+  A module calls the module of its client, and a Mix project without a module
+  gets its clients' bindings.
+  """
+  pub clientsCheck(ws: Workspace!): Void @check {
+    let root = fixtureRoot + "/clients"
+    let lister = ws.moduleSource("/" + root + "/lister")
+    let caller = generated(ws, root + "/caller", "caller", clients: [lister])
+    assert(
+      contentsOf(caller, root + "/caller/dagger_sdk/lib/dagger/clients.ex").contains("{\"lister\", \"/" + root + "/lister\", \"\"}"),
+      "the module should serve its client by its path: " + contentsOf(caller, root + "/caller/dagger_sdk/lib/dagger/clients.ex"),
+    )
+    runner(caller, root + "/caller", root).assertJsonString(["greet"], "hello world", "the module should call its client")
+
+    let direct = {
+      elixirSdk.mod(ws: caller, path: root + "/caller", findUp: false).generate.isEmpty
+      ""
+    } rescue { err: Error => err.message }
+    assert(direct.contains("only its scope in dagger.toml lists"), "a direct generation should refuse a module with clients, got: " + direct)
+
+    let program = elixirSdk
+      .generateScope(ws.withWorkdir(root + "/program"), isModule: false, name: "", clients: [lister])
+      .withWorkdir(".")
+    let sdk = root + "/program/dagger_sdk"
+    assert(exists(program, sdk + "/lib/dagger/gen/lister.ex"), "the program should get its client's bindings")
+    assert(exists(program, root + "/program/dagger-module.toml") == false, "a program should get no manifest")
+    assert(
+      contentsOf(program, sdk + "/lib/dagger/core/version.ex").contains("\"1.0.0-beta.31\""),
+      "a program should provision the target's CLI",
+    )
+
+    # The program runs under dagger run, at the root of a Git repository that
+    # holds the client's module where the workspace has it.
+    let greeting = container
+      .from(elixirImage)
+      .withExec(["apk", "add", "--no-cache", "git"])
+      .withExec(["mix", "local.hex", "--force"])
+      .withExec(["mix", "local.rebar", "--force"])
+      .withFile("/usr/local/bin/dagger", container.from("registry.dagger.io/engine:" + (version.split("+")[0] ?? version)).file("/usr/local/bin/dagger"))
+      .withDirectory("/work", program.directory("/", include: [root + "/**"]))
+      .withWorkdir("/work")
+      .withExec(["git", "init", "--quiet"])
+      .withWorkdir("/work/" + root + "/program")
+      .withExec(["mix", "deps.get"])
+      .withExec(["dagger", "run", "mix", "run", "-e", "IO.puts(elem(Program.greet(), 1))"], experimentalPrivilegedNesting: true)
+      .stdout
+    assert(greeting.contains("hello world"), "the program should call its client: " + greeting)
+  }
+
+  """
+  findClientRoot answers with the directory of the nearest mix.exs: a module's
+  from its subdirectories and its vendored SDK, a plain Mix project's from its
+  own.
+  """
+  pub findClientRootCheck(ws: Workspace!): Void @check {
+    let module = fixtureRoot + "/self-object"
+    let vendored = ws.withNewFile("/" + module + "/dagger_sdk/mix.exs", "")
+    assert(elixirSdk.findClientRoot(vendored.withWorkdir(module + "/lib")) == module, "a module's subdirectory should answer with the module")
+    assert(elixirSdk.findClientRoot(vendored.withWorkdir(module + "/dagger_sdk")) == module, "the vendored SDK should answer with its module")
+    let program = fixtureRoot + "/clients/program"
+    assert(elixirSdk.findClientRoot(ws.withWorkdir(program + "/lib")) == program, "a Mix project should answer with its directory")
+  }
+
+  """
+  The engine's names keep every binding of the core API's name on the target
+  release: the bindings generated with them are those the generator's own rules
+  write.
+  """
+  pub engineNamesCheck(ws: Workspace!): Void @check {
+    let path = fixtureRoot + "/self-object"
+    let module = generated(ws, path, "self-object")
+    let schema = module.moduleSource("/" + path).introspectionSchemaJSON
+    let changes = module.directory("/" + path + "/dagger_sdk/lib/dagger/gen").changes(codegen.generate(introspectionJson: schema))
+    assert(changes.isEmpty, "the engine's names should rename no binding: " + toJSON(changes.modifiedPaths))
+  }
+
+  """
+  An object declared as a collection serves its keys and its items.
+  """
+  pub collectionsCheck(ws: Workspace!): Void @check {
+    let collections = fixture(ws, "collections")
+    let keys = collections.call(["items", "keys"]).stdout
+    assert(keys.contains("\"a\"") and keys.contains("\"b\""), "the collection should list its keys: " + keys)
+    collections.assertJsonString(["items", "get", "--key", "b", "name"], "b", "the collection should get an item by key")
   }
 }

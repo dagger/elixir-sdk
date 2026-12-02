@@ -161,7 +161,7 @@ defmodule Dagger.Mod.Object.Options do
       `:up` the core `Service!` type and `:agent` the core `LLM!` type.
 
     * `:check`, `:generate` and `:up` must be callable with no caller-supplied
-      arguments. `dagger check`, `dagger generate` and `dagger up` discover and
+      arguments. `dagger check`, `dagger generate` and `dagger start` discover and
       run these functions on their own, so there is nobody to supply a required
       argument.
 

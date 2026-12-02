@@ -89,7 +89,7 @@ defmodule Dagger.Mod.Object do
   | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
   | `:check`    | Discover and run this function with `dagger check`. Returns `Dagger.Void.t()` and takes no required arguments.                                                                  |
   | `:generate` | Register this function as a generator, run by `dagger generate` and, unless `--no-generate`, by `dagger check`. Returns `Dagger.Changeset.t()` and takes no required arguments. |
-  | `:up`       | Start the service this function returns with `dagger up`. Returns `Dagger.Service.t()` and takes no required arguments.                                                         |
+  | `:up`       | Start the service this function returns with `dagger start`, alias `dagger up`. Returns `Dagger.Service.t()` and takes no required arguments.                                   |
   | `:agent`    | Register this function as agent middleware, composed by `dagger agent`. Returns `Dagger.LLM.t()` and requires a single `Dagger.LLM.t()` argument, the base.                     |
 
   The supported options are:
@@ -409,7 +409,8 @@ defmodule Dagger.Mod.Object do
       A generator must return `Dagger.Changeset.t()` and, like a check, be
       callable with no arguments.
 
-    * `:up` - start the service this function returns with `dagger up`.
+    * `:up` - start the service this function returns with `dagger start`,
+      alias `dagger up`.
 
       An up function must return `Dagger.Service.t()` and be callable with no
       arguments.

@@ -505,3 +505,51 @@ defmodule EnumOnField do
     %EnumOnFieldChild{}
   end
 end
+
+defmodule CollectionItem do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "CollectionItem"
+
+  object do
+    field(:name, String.t())
+  end
+end
+
+defmodule Collection do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "Collection", collection: [get: :lookup]
+
+  object do
+    field(:keys, [String.t()])
+  end
+
+  defn lookup(key: String.t()) :: CollectionItem.t() do
+    %CollectionItem{name: key}
+  end
+end
+
+defmodule CollectionWithoutGet do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "CollectionWithoutGet", collection: true
+
+  object do
+    field(:keys, [String.t()])
+  end
+end
+
+defmodule CollectionWithoutNamedDelta do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "CollectionWithoutNamedDelta", collection: [delta: :changes]
+
+  object do
+    field(:keys, [String.t()])
+  end
+
+  defn get(key: String.t()) :: CollectionItem.t() do
+    %CollectionItem{name: key}
+  end
+end

@@ -170,6 +170,32 @@ defmodule Dagger.Mod.Object do
   | nil, b: String.t())` compiles to `def f(a \\\\ nil, b)`, whose `f/1` takes
   `b`. Declare required arguments first to avoid it.
 
+  ## Declare a collection
+
+  A collection is an object of many items, selected by key. The engine gives it
+  `keys`, `get`, `list` and `subset`. Mark the object with `:collection`:
+
+      defmodule Items do
+        use Dagger.Mod.Object, name: "Items", collection: true
+
+        object do
+          field(:keys, [String.t()])
+          field(:delta, Dagger.CollectionDelta.t() | nil)
+        end
+
+        defn get(key: String.t()) :: Item.t() do
+          %Item{name: key}
+        end
+      end
+
+  Its members go by the engine's names: the field `keys`, a list of strings,
+  numbers, booleans, scalars or enum members; the function `get`, which takes
+  one required argument of the key type and returns an object; and, if
+  declared, the field `delta`, which the engine fills with the keys a selection
+  added and removed. Name other members with `collection: [keys: :names, get:
+  :lookup, delta: :changes]`. Generation refuses a collection whose members
+  break these rules.
+
   ## Deprecation
 
   A module, function, field, argument or enum member can be marked as
@@ -282,6 +308,9 @@ defmodule Dagger.Mod.Object do
 
       def __object__(:name), do: unquote(Module.get_attribute(env.module, :dagger_object_name))
 
+      def __object__(:collection),
+        do: unquote(Module.get_attribute(env.module, :dagger_collection))
+
       # Get a function definition.
       def __object__(:function, name) do
         Keyword.fetch!(__object__(:functions), name)
@@ -296,6 +325,13 @@ defmodule Dagger.Mod.Object do
   defmacro __using__(opts) do
     name = opts[:name]
 
+    collection =
+      case opts[:collection] do
+        falsy when falsy in [nil, false] -> nil
+        true -> [keys: :keys, get: :get, delta: :delta]
+        roles -> Keyword.merge([keys: :keys, get: :get, delta: :delta], roles)
+      end
+
     quote do
       use Dagger.Core.Base, kind: :object, name: unquote(name)
 
@@ -306,6 +342,7 @@ defmodule Dagger.Mod.Object do
       Module.register_attribute(__MODULE__, :field, accumulate: true, persist: true)
 
       @dagger_object_name unquote(name)
+      @dagger_collection unquote(collection)
       @before_compile Dagger.Mod.Object
     end
   end

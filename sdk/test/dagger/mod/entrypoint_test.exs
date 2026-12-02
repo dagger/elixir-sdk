@@ -107,6 +107,28 @@ defmodule Dagger.Mod.EntrypointTest do
       refute core =~ "typeDef.withEnum(\"NetworkProtocol\")\n"
     end
 
+    test "a collection names its members" do
+      types = Entrypoint.render_types(Collection)
+
+      assert types =~ ".withCollection\n"
+      assert types =~ ~S|.withCollectionKeys("keys")|
+      assert types =~ ~S|.withCollectionGet("Lookup")|
+      refute types =~ "withCollectionDelta"
+      refute Entrypoint.render_types(Deps) =~ "withCollection"
+    end
+
+    test "a collection without the delta field it names is refused" do
+      assert_raise ArgumentError, ~r/needs the field :changes/, fn ->
+        Entrypoint.render_types(CollectionWithoutNamedDelta)
+      end
+    end
+
+    test "a collection without its get function is refused" do
+      assert_raise ArgumentError, ~r/needs the function :get/, fn ->
+        Entrypoint.render_types(CollectionWithoutGet)
+      end
+    end
+
     test "descriptions" do
       types = Entrypoint.render_types(DocObjects)
 

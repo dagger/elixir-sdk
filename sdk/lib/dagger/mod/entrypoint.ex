@@ -187,8 +187,70 @@ defmodule Dagger.Mod.Entrypoint do
     constructor =
       if main?, do: wrap("withConstructor", constructor(name, functions, docs)), else: []
 
-    [head | fields ++ List.flatten(calls) ++ constructor]
+    [head | collection(module) ++ fields ++ List.flatten(calls) ++ constructor]
   end
+
+  # A collection by the engine's rules, refused at the member that breaks one
+  # before the engine would refuse the module.
+  defp collection(module) do
+    case module.__object__(:collection) do
+      nil ->
+        []
+
+      roles ->
+        name = module.__object__(:name)
+        fields = module.__object__(:fields)
+        delta = fields[roles[:delta]]
+
+        key =
+          collection_key(fields[roles[:keys]]) ||
+            refuse(
+              name,
+              "the field #{inspect(roles[:keys])}, a list of strings, numbers, booleans, " <>
+                "scalars or enum members, none of them nil"
+            )
+
+        collection_get?(module.__object__(:functions)[roles[:get]], key) ||
+          refuse(
+            name,
+            "the function #{inspect(roles[:get])}, which takes one required argument " <>
+              "of the key type and returns an object"
+          )
+
+        collection_delta?(delta, roles[:delta]) ||
+          refuse(name, "the field #{inspect(roles[:delta])}, a Dagger.CollectionDelta.t()")
+
+        [
+          ".withCollection",
+          ".withCollectionKeys(#{quote_string(to_string(roles[:keys]))})",
+          ".withCollectionGet(#{quote_string(Helper.camelize(roles[:get]))})"
+        ] ++ call_if(delta, ".withCollectionDelta(#{quote_string(to_string(roles[:delta]))})")
+    end
+  end
+
+  defp collection_key(%{type: {:list, key}}) do
+    if key in [:string, :integer, :float, :boolean] or
+         (is_atom(key) and key.__kind__() in [:scalar, :enum]),
+       do: key
+  end
+
+  defp collection_key(_field_def), do: nil
+
+  defp collection_get?(%{args: [{_name, arg_def}], return: return}, key),
+    do: arg_def[:type] == key and arg_def[:default] == nil and object?(return)
+
+  defp collection_get?(_fun_def, _key), do: false
+
+  # A collection need not declare `delta` unless it names another field for it.
+  defp collection_delta?(nil, role), do: role == :delta
+
+  defp collection_delta?(field_def, _role),
+    do: field_def.type in [Dagger.CollectionDelta, {:optional, Dagger.CollectionDelta}]
+
+  defp object?(type),
+    do: is_atom(type) and function_exported?(type, :__kind__, 0) and type.__kind__() == :object
+
+  defp refuse(name, need), do: raise(ArgumentError, "the collection #{name} needs #{need}")
 
   defp constructor(name, functions, docs) do
     case functions[:init] do

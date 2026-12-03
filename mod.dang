@@ -1,0 +1,422 @@
+"""
+A Dagger module that uses the Elixir SDK.
+"""
+type Mod {
+  """
+  Workspace-root-relative path of this module root. This stable identity is
+  independent of the client's cwd.
+  """
+  pub rootPath: String!
+
+  """
+  The workspace this module belongs to.
+  """
+  let ws: Workspace!
+
+  """
+  Marker filename that skips generate when found at or above this module root.
+  """
+  let skipGenerateFilename: String!
+
+  """
+  The Dagger release generation targets: the API view of the vendored
+  bindings, the module process's DAGGER_CLIENT_VERSION and the Dagger version
+  of the entrypoint's dang.toml.
+  """
+  let targetVersion: String!
+
+  """
+  The module's name, empty to read it from its manifest.
+  """
+  let givenName: String!
+
+  """
+  The modules the scope declares as clients, as the engine loaded them. Null
+  when the caller does not know them, as a direct mod call does not.
+  """
+  let clients: [ModuleSource!]
+
+  """
+  Directory the vendored SDK is written to, relative to the module root —
+  where the module's `mix.exs` sits and depends on it by path. The generated
+  entrypoint is its `entrypoint/` directory.
+  """
+  let genDir: String! = "dagger_sdk"
+
+  """
+  Module root relative to the client's cwd.
+  """
+  pub path: String! {
+    let cwd = ws.cwd.trimPrefix("/").trimSuffix("/")
+    if (rootPath == cwd) {
+      "."
+    } else if (cwd == "") {
+      rootPath
+    } else if (rootPath.trimPrefix(cwd + "/") != rootPath) {
+      rootPath.trimPrefix(cwd + "/")
+    } else if (rootPath == "." or cwd.trimPrefix(rootPath + "/") != cwd) {
+      let depth = if (rootPath == ".") { 0 } else { rootPath.split("/").length }
+      cwd.split("/").dropFirst(depth).map { segment => ".." }.join("/")
+    } else {
+      rootPath
+    }
+  }
+
+  """
+  Whether this module or an ancestor contains the configured generate skip marker.
+  """
+  pub skipGenerate: Boolean! {
+    ws.findUp(name: skipGenerateFilename, from: rootPath) != null
+  }
+
+  """
+  Generate this module: vendor the Elixir SDK and the API bindings generated
+  for the target release into `dagger_sdk/`, with the module's generated Dang
+  entrypoint in `dagger_sdk/entrypoint/`, and name the entrypoint in the
+  module's manifest.
+
+  If the generate skip marker is present, the changeset is empty.
+  """
+  pub generate: Changeset! {
+    generatedWorkspace(ws).changes(ws)
+  }
+
+  """
+  Return `into` with this module generated.
+
+  Staging through the workspace rather than diffing directories hands the
+  changeset's cwd measurement to the engine, so a generate driven from a
+  subdirectory lands its files in the right place.
+
+  Only the output accumulates on `into`. What this module is generated *from* is
+  read from `ws`, the workspace as it was before any module was generated:
+  resolving a module source costs more the more changes are layered on the
+  workspace it is read from, so reading each module through everything generated
+  before it makes generating N modules cost N² instead of N. See
+  `bench/generate`.
+
+  A module on this SDK's earlier runtime moves to the generated entrypoint. A
+  module whose manifest declares what the entrypoint cannot carry is refused.
+
+  If the generate skip marker is present, `into` comes back untouched.
+  """
+  pub generatedWorkspace(into: Workspace!): Workspace! {
+    if (skipGenerate) {
+      into
+    } else {
+      if (objections.length > 0) {
+        raise "the module at " + rootPath + " cannot move to the generated entrypoint, because its manifest declares " + objections.join("; ")
+      }
+      if (clients == null and fileExists(genDir + "/lib/dagger/clients.ex") and contentsOf(genDir + "/lib/dagger/clients.ex").contains("def all, do: []") == false) {
+        raise "the module at " + rootPath + " has clients, which only its scope in dagger.toml lists: run dagger generate"
+      }
+      let genPath = "/" + joinPath(rootPath, genDir)
+      let written = into
+        .withoutDirectory(genPath)
+        .withNewDirectory(genPath, vendored.withDirectory("entrypoint", entrypoint))
+      withGitVisibility(withManifest(withConfig(written))).withWorkdir("." + into.cwd)
+    }
+  }
+
+  """
+  Return `into` with this program's `dagger_sdk/` generated: the SDK and the
+  bindings of the core API and the scope's clients. A program is a scope
+  without a module, a Mix project that calls Dagger. One without clients and
+  without `dagger_sdk/` is left as it is.
+  """
+  pub programGenerated(into: Workspace!): Workspace! {
+    if (skipGenerate or (knownClients.length == 0 and fileExists(genDir + "/mix.exs") == false)) {
+      return into
+    }
+    if (fileExists("mix.exs") == false) {
+      raise "the Elixir program at " + rootPath + " has no mix.exs to load its clients from ./" + genDir + ": create one with mix new"
+    }
+    let genPath = "/" + joinPath(rootPath, genDir)
+    into.withoutDirectory(genPath).withNewDirectory(genPath, vendored)
+  }
+
+  """
+  The Elixir SDK source shipped with this module.
+  """
+  let sdkSourceDir: Directory! { currentModule.source.directory("sdk") }
+
+  """
+  The SDK as it is vendored into a module: just enough to compile against.
+
+  Only the files a consuming module needs are kept — the library sources, the
+  mix project, `.formatter.exs` (so a module's `import_deps: [:dagger]` resolves)
+  and the licence. Everything dev-only stays out: the codegen project (a module
+  never regenerates its own SDK), the test suite, and the changelog history.
+
+  The checked-in bindings are then replaced by ones generated for the target
+  release, with the scope's clients, which a session serves when it connects,
+  and a program that provisions its own engine gets the target's CLI.
+  """
+  let vendored: Directory! {
+    let version = sdkSourceDir.file("lib/dagger/core/version.ex").contents
+    sdkSourceDir
+      .filter(include: ["LICENSE", "mix.exs", "mix.lock", ".formatter.exs", "lib/**/*.ex"])
+      .withoutDirectory("lib/dagger/gen")
+      .withDirectory("lib/dagger/gen", codegen.generate(introspectionJson: bindingsSchema, names: namesFile(bindingsSchema)))
+      .withNewFile("lib/dagger/clients.ex", clientsModule)
+      .withNewFile("lib/dagger/core/version.ex", version.replaceMatches(`@dagger_cli_version ".*"`, with: "@dagger_cli_version " + JSON.encode(targetVersion.trimPrefix("v"))))
+  }
+
+  """
+  The modules the scope's clients serve, as `Dagger.Clients.all/0` lists them:
+  the client's constructor field, lowercased without separators, then a module
+  of the workspace by its path from the workspace root, a Git module by its
+  address and the commit the engine pinned it to. A Git client without a pin is
+  refused: a session would serve whatever its ref names then. A Git client that
+  the workspace resolves to one of its own modules is a module of the workspace.
+  """
+  let clientsModule: String! {
+    let entries = knownClients.{{kind, pin, asString, sourceRootSubpath, moduleName}}.map { client =>
+      let path = normalizePath(client.sourceRootSubpath)
+      let git = client.kind == ModuleSourceKind.GIT_SOURCE and inWorkspace(path, client.asString) == false
+      if (git and client.pin == "") {
+        raise "the Git client " + client.asString + " of the module at " + rootPath + " has no pinned commit: declare it with dagger module client add, which pins it, then run dagger generate again"
+      }
+      let address = if (git) { client.asString } else if (path == ".") { "/" } else { "/" + path }
+      let key = client.moduleName.toLower.replaceMatches(`[^a-z0-9]`, with: "")
+      "{" + [key, address, if (git) { client.pin } else { "" }].map { value => elixirString(value) }.join(", ") + "}"
+    }
+    "# Code generated by dagger. DO NOT EDIT.\ndefmodule Dagger.Clients do\n  @moduledoc false\n\n  def all, do: [" + entries.join(", ") + "]\nend\n"
+  }
+
+  """
+  Whether the workspace resolves path to the module ref names. A workspace
+  opened from Git, as Dagger Cloud's checkout of a commit is, loads its own
+  modules as Git sources at its commit; such a client is bound by its path, as
+  sdk-helpers' inWorkspace binds it in the bindings schema.
+  """
+  let inWorkspace(path: String!, ref: String!): Boolean! {
+    { ws.moduleSource(if (path == ".") { "/" } else { "/" + path }).asString == ref } rescue { err: Error! => false }
+  }
+
+  """
+  An Elixir string literal of value: JSON's escapes, and `#` escaped so that
+  nothing in value interpolates.
+  """
+  let elixirString(value: String!): String! {
+    JSON.encode(value).replace("#", "\\#")
+  }
+
+  let knownClients: [ModuleSource!]! {
+    clients ?? ([] :: [ModuleSource!]!)
+  }
+
+  """
+  The names file of a schema: each name the code generator styles, and the
+  engine's snake_case of it by the target release's rules.
+  """
+  let namesFile(schema: File!): File! {
+    let names = (JSON.decode(codegen.identifiers(introspectionJson: schema).contents) :: [String!]!)
+    let snake = naming(version: targetVersion).formatIdentifiers(names: names, casing: Casing.SNAKE)
+    directory.withNewFile("names.json", JSON.encode({{names: names, snake: snake}})).file("names.json")
+  }
+
+  """
+  The schema of the core API and the scope's clients in the target release's
+  view: the one a module that declares that release and the clients as its
+  dependencies sees, at this module's path.
+  """
+  let bindingsSchema: File! {
+    sdkHelpers.moduleManifest
+      .withName(name: if (moduleName == "") { "elixir-program" } else { moduleName })
+      .withLegacyDangRuntime(engineVersion: targetVersion)
+      .withLegacyRuntimeDependencies(modules: knownClients)
+      .generate(ws.withWorkdir(rootPath), lock: true, legacyJson: false)
+      .moduleSource(if (rootPath == ".") { "/" } else { "/" + rootPath })
+      .introspectionSchemaJson
+  }
+
+  """
+  The module's `types.dang` and `main.dang`, which the module renders from its
+  own declarations in its build, beside the build itself. The engine picks the
+  main object among the module's objects by the module's name, as it does when
+  it loads the module.
+  """
+  let entrypoint: Directory! {
+    let root = if (rootPath == ".") { "/" } else { "/" + rootPath }
+    let source = ws
+      .directory(root, exclude: [genDir, "_build", "deps"])
+      .withDirectory(genDir, vendored)
+    let built = ElixirModuleBuild(source: source).built
+    let app = "Mix.Project.config()[:app]"
+    let objects = built
+      .withExec(["mix", "run", "--no-start", "-e", "Dagger.Mod.Entrypoint.objects(" + app + ", \"/dagger/objects.json\")"], disableDaggerInDagger: true)
+      .file("/dagger/objects.json")
+      .contents
+    let mainObject = naming(version: targetVersion).module(name: moduleName).mainObject(candidates: (JSON.decode(objects) :: [String!]!))
+    if (mainObject == null) {
+      raise "the module at " + rootPath + " has no object named after the module " + JSON.encode(moduleName) + ", which the engine takes for its main object: its objects are " + objects
+    }
+    let write = "Dagger.Mod.Entrypoint.write(" + app + ", " + elixirString(mainObject) + ", \"/dagger/entrypoint\", " + JSON.encode(targetVersion) + ")"
+    built
+      .withExec(["mix", "run", "--no-start", "-e", write], disableDaggerInDagger: true)
+      .directory("/dagger/entrypoint")
+      .withNewFile("build.dang", "# Code generated by dagger. DO NOT EDIT.\n\n" + currentModule.source.file("build.dang").contents)
+  }
+
+  """
+  Write `dagger_sdk/entrypoint/dang.toml`, keeping the settings of the one
+  generation replaced.
+  """
+  let withConfig(target: Workspace!): Workspace! {
+    let path = joinPath(rootPath, genDir + "/entrypoint/dang.toml")
+    let existing = ws.directory("/", include: [path])
+    sdkHelpers.dangConfig(loadToml: if (existing.exists(path)) { existing.file(path) } else { null })
+      .withVersion("2.1")
+      .withDaggerImport(name: "Dagger", version: targetVersion)
+      .generate(target.withWorkdir(joinPath(rootPath, genDir + "/entrypoint")))
+  }
+
+  """
+  Write the manifest of a module on the generated entrypoint: its name and the
+  entrypoint. A legacy `dagger.json` goes.
+  """
+  let withManifest(target: Workspace!): Workspace! {
+    sdkHelpers.moduleManifest
+      .withName(name: moduleName)
+      .withDangEntrypoint(source: "./" + genDir + "/entrypoint")
+      .generate(target.withWorkdir(rootPath), lock: false, legacyJson: false)
+  }
+
+  """
+  The engine reads the entrypoint from the module's files, which `.gitignore`
+  filters, so `dagger_sdk/` and its contents are re-included last, unless the
+  module's `.gitignore` already ends that way. A later rule overrides an
+  earlier one, so the user's rules stay as they are. A rule in a directory
+  above the module still applies.
+  """
+  let withGitVisibility(target: Workspace!): Workspace! {
+    let existing = if (fileExists(".gitignore")) { contentsOf(".gitignore") } else { "" }
+    let rules = existing.split("\n").map { line => line.trimSpace }.filter { line => line != "" and line.hasPrefix("#") == false }
+    let reinclusion = "!/" + genDir + "/\n!/" + genDir + "/**"
+    if (rules.length == 0 or rules.takeLast(2).join("\n") == reinclusion) {
+      target
+    } else {
+      let separator = if (existing.hasSuffix("\n")) { "" } else { "\n" }
+      target.withNewFile("/" + joinPath(rootPath, ".gitignore"), existing + separator + reinclusion + "\n")
+    }
+  }
+
+  let fileExists(path: String!): Boolean! {
+    let rooted = joinPath(rootPath, path)
+    ws.directory("/", include: [rooted]).exists(rooted)
+  }
+
+  let contentsOf(path: String!): String! {
+    let rooted = joinPath(rootPath, path)
+    ws.directory("/", include: [rooted]).file(rooted).contents
+  }
+
+  let moduleName: String! {
+    if (givenName != "") { givenName } else { stringField(manifest, "name") }
+  }
+
+  """
+  The module's manifest as JSON: `dagger-module.toml`, else a legacy
+  `dagger.json`, else an empty object for a module being created.
+  """
+  let manifest: Dagger.JSONValue! {
+    let toml = joinPath(rootPath, "dagger-module.toml")
+    let legacy = joinPath(rootPath, "dagger.json")
+    let dir = ws.directory("/", include: [toml, legacy])
+    let raw = if (dir.exists(toml)) {
+      JSON.encode(TOML.decode(dir.file(toml).contents))
+    } else if (dir.exists(legacy)) {
+      dir.file(legacy).contents
+    } else {
+      "{}"
+    }
+    json.withContents((raw :: Dagger.JSON!))
+  }
+
+  """
+  What the manifest declares that a module on the generated entrypoint cannot
+  carry. A module on this SDK's runtime moves: its runtime and engineVersion
+  give way to the entrypoint and its dang.toml.
+  """
+  let objections: [String!]! {
+    manifest.fields.filter { key => movable(key) == false }.map { key => objection(key) }
+  }
+
+  let movable(key: String!): Boolean! {
+    if (key == "name" or key == "engineVersion") {
+      true
+    } else if (key == "dependencies") {
+      missingClients.length == 0
+    } else if (key == "runtime" or key == "sdk") {
+      let source = runtimeSource(key)
+      source == "elixir" or source.hasPrefix("github.com/dagger/elixir-sdk/runtime")
+    } else if (key == "source") {
+      normalizePath(stringField(manifest, "source")) == "."
+    } else if (key == "entrypoint") {
+      let declared = manifest.field(["entrypoint"])
+      stringField(declared, "kind") == "dang" and normalizePath(stringField(declared, "source")) == genDir + "/entrypoint"
+    } else {
+      false
+    }
+  }
+
+  let objection(key: String!): String! {
+    if (key == "runtime" or key == "sdk") {
+      key + " " + JSON.encode(runtimeSource(key)) + ", which is not this SDK's"
+    } else if (key == "dependencies") {
+      "the dependencies " + missingClients.join(", ") + ", which no client of the scope provides: run dagger module client add for each"
+    } else if (key == "include" or key == "exclude") {
+      key + ", while the generated entrypoint builds the module's whole directory"
+    } else if (key == "source") {
+      "source " + JSON.encode(stringField(manifest, "source")) + ", while the generated entrypoint builds from the module's own directory"
+    } else if (key == "entrypoint") {
+      "an entrypoint this SDK did not write"
+    } else {
+      key + ", which the generated entrypoint has no equivalent of"
+    }
+  }
+
+  """
+  The source a manifest's runtime or legacy sdk names: a table's `source`, or
+  the string a legacy `dagger.json` may give instead.
+  """
+  let runtimeSource(key: String!): String! {
+    let declared = manifest.field([key])
+    if (toString(declared.contents).hasPrefix("\"")) { declared.asString } else { stringField(declared, "source") }
+  }
+
+  """
+  The manifest's dependencies that no client of the scope provides, matched by
+  module name: the generated entrypoint reaches a module through its client
+  alone, and the manifest it writes has no dependencies.
+  """
+  let missingClients: [String!]! {
+    let provided = knownClients.{{moduleName}}.map { client => client.moduleName }
+    let raw = toString(manifest.field(["dependencies"]).contents)
+    let named = (JSON.decode(raw) :: [{{name: String, source: String}}!]!).map { dependency => dependency.name ?? dependency.source ?? "" } rescue {
+      err: Error! => [raw]
+    }
+    named.filter { name => provided.contains(name) == false }
+  }
+
+  let stringField(value: Dagger.JSONValue!, name: String!): String! {
+    if (value.fields.contains(name)) { value.field([name]).asString } else { "" }
+  }
+
+  """
+  Join a module path with a sub-path, handling the root (".") module and the
+  empty (".") sub-path.
+  """
+  let joinPath(modPath: String!, sub: String!): String! {
+    if (modPath == ".") { sub } else if (sub == ".") { modPath } else { modPath + "/" + sub }
+  }
+
+  """
+  Normalize a path to a workspace-relative form, with "." for the root.
+  """
+  let normalizePath(path: String!): String! {
+    let normalized = path.trimPrefix("./").trimPrefix("/").trimSuffix("/")
+    if (normalized == "") { "." } else { normalized }
+  }
+}

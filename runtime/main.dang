@@ -1,0 +1,179 @@
+let modSourceDirPath = "/src"
+let genDir = "dagger_sdk"
+let elixirImage = "elixir:1.20.5-otp-29-alpine@sha256:4d35769da01630e0e623a439a6487b892f724b8698bd98fbefdd487048e5f909"
+
+# Mix's dependencies and build output live on a cache volume, outside the
+# source tree, so a rebuild picks up where the last one stopped.
+let mixCachePath = "/mix"
+
+# The compiled applications a call runs, copied out of the cache volume.
+let buildPath = "/opt/dagger-module"
+
+# The script every call starts the module through.
+let entrypointPath = "/usr/local/bin/dagger-module-entrypoint"
+
+# Fetches and compiles in one Mix VM, copies the compiled applications to $1,
+# and writes $2: `elixir` with every application on the code path (through
+# ERL_LIBS) and the consolidated protocols ahead of them, which is the code path
+# `mix run` would set up, without starting Mix.
+let buildScript = "set -eu; mix do deps.get --only prod + compile; rm -rf \"$1\"; mkdir -p \"$1\"; cp -RL \"$MIX_BUILD_ROOT/$MIX_ENV/lib\" \"$1/lib\"; pa=''; for dir in \"$1\"/lib/*/consolidated; do if [ -d \"$dir\" ]; then pa=\"$pa -pa $dir\"; fi; done; printf '#!/bin/sh\\nexport ERL_LIBS=%s\\nexec elixir%s \"$@\"\\n' \"$1/lib\" \"$pa\" > \"$2\"; chmod +x \"$2\""
+
+"""
+The runtime of modules this SDK created before the generated Dang entrypoint.
+
+It builds a module from its committed `dagger_sdk/` and runs it, as it always
+has. It generates nothing: a module without `dagger_sdk/` is refused, and
+`dagger generate` moves a module to its generated entrypoint.
+"""
+type ElixirSdkRuntime {
+  """
+  No-op: code generation is owned by `dagger generate`. Returning the module
+  source unchanged keeps the SDK code-generator contract satisfied without
+  generating anything.
+  """
+  pub codegen(
+    modSource: ModuleSource!,
+    introspectionJson: File,
+  ): GeneratedCode! {
+    generatedCode(code: modSource.contextDirectory)
+  }
+
+  """
+  Compile the module and return a container that runs it. The module is
+  self-contained — the Elixir SDK is vendored under `dagger_sdk/` and `mix.exs`
+  depends on it by path — so `mix deps.get` only fetches third-party
+  dependencies. A module without `dagger_sdk/` is refused.
+
+  `deps` and `_build` live on a cache volume for this module (see `mixCache`),
+  outside the source tree, so a rebuild after an edit leaves it to Mix's own
+  staleness tracking to decide what to recompile: usually the module's changed
+  files, not the vendored SDK and its dependencies. (A layer cannot do that
+  here: a layer built from the source minus `lib/` is still invalidated by an
+  edit to `lib/`.) The volume is locked for the duration of a build, and the
+  compiled applications are copied out of it, so calls never read a volume
+  another build is writing.
+
+  Every call — the module's registration included — starts `elixir` on the
+  compiled code rather than going through Mix: one VM instead of two and no
+  compile check, which cuts the start-up of each call from about 510ms to 140ms.
+  A release would start as fast but strips the documentation chunks the SDK
+  reads function descriptions from.
+  """
+  pub moduleRuntime(
+    modSource: ModuleSource!,
+    introspectionJson: File,
+  ): Container! {
+    let modName = modSource.moduleName
+    let subPath = modSource.sourceSubpath
+    let sourceDir = modSource.contextDirectory
+
+    if (hasGeneratedFiles(sourceDir, subPath) == false) {
+      raise "module " + modName + " has no generated " + genDir + "/, and the Elixir SDK no longer generates it when the module loads: run dagger generate, which moves the module to its generated entrypoint"
+    }
+
+    let workdir = Path(modSourceDirPath).join(Path(subPath)).string
+
+    baseContainer(container)
+      .withEnvVariable("MIX_ENV", "prod")
+      .withEnvVariable("MIX_DEPS_PATH", mixCachePath + "/deps")
+      .withEnvVariable("MIX_BUILD_ROOT", mixCachePath + "/_build")
+      .withEnvVariable("HEX_CACERTS_PATH", "/etc/ssl/certs/ca-certificates.crt")
+      .withMountedCache(mixCachePath, mixCache(modSource), sharing: CacheSharingMode.LOCKED)
+      .withMountedDirectory(modSourceDirPath, sourceDir)
+      .withWorkdir(workdir)
+      .withExec(["sh", "-c", buildScript, "build", buildPath, entrypointPath])
+      .withoutMount(mixCachePath)
+      .withEntrypoint([entrypointPath, "-e", invokeExpression(workdir, toElixirModuleName(modName))])
+  }
+
+  """
+  The cache volume holding a module's `deps` and `_build`, named after where its
+  source comes from as well as its name.
+
+  Mix notices an edit from a file's mtime and size, so two copies of one module
+  sharing a volume (two checkouts of a repository, say) could leave a changed
+  file of the same size and an older mtime uncompiled. A local source is told
+  apart by its path on the host, a git source by its commit, and any other source
+  by the digest of its content.
+  """
+  let mixCache(modSource: ModuleSource!): CacheVolume! {
+    let kind = modSource.kind
+    let origin = if (kind == ModuleSourceKind.LOCAL_SOURCE or kind == ModuleSourceKind.LOCAL) {
+      modSource.localContextDirectoryPath + ":" + modSource.sourceSubpath
+    } else if (kind == ModuleSourceKind.GIT_SOURCE or kind == ModuleSourceKind.GIT) {
+      modSource.asString + "@" + modSource.commit
+    } else {
+      modSource.digest
+    }
+    cacheVolume("elixir-sdk-module-" + modSource.moduleName + "-" + origin)
+  }
+
+  """
+  Whether the module's vendored SDK is committed — `dagger_sdk/mix.exs` exists
+  and is non-empty. When it is not, `mix deps.get` would fail on the
+  unresolvable `{:dagger, path: "./dagger_sdk"}` dependency.
+  """
+  let hasGeneratedFiles(contextDir: Directory!, subPath: String!): Boolean! {
+    let relPath = Path(subPath).join(Path(genDir)).join(Path("mix.exs")).string
+    let present = contextDir.exists(path: relPath, expectedType: ExistsType.REGULAR_TYPE)
+    if (present) { contextDir.file(relPath).size > 0 } else { false }
+  }
+
+  let baseContainer(ctr: Container!): Container! {
+    ctr
+      .from(elixirImage)
+      .withExec(["apk", "add", "--no-cache", "git"])
+      .withExec(["mix", "local.hex", "--force"])
+      .withExec(["mix", "local.rebar", "--force"])
+  }
+}
+
+"""
+The expression every call evaluates: `Dagger.Mod.invoke/1` of the SDK an
+earlier release vendored into the module, without Mix.
+
+The engine starts a call in its own working directory, so the expression first
+moves to the module's `workdir` and applies the module's `config/config.exs`
+from there, as Mix would have loaded it.
+"""
+let invokeExpression(workdir: String!, module: String!): String! {
+  "File.cd!(\"" + workdir + "\")\n" +
+    "if File.regular?(\"config/config.exs\") do\n" +
+    "  Application.put_all_env(Config.Reader.read!(\"config/config.exs\", env: :prod, target: :host), persistent: true)\n" +
+    "end\n" +
+    "Application.ensure_all_started(:dagger)\n" +
+    "module = Module.concat(String.split(\"" + module + "\", \".\"))\n" +
+    "Code.ensure_loaded?(module) || raise(\"Cannot find module \" <> inspect(module))\n" +
+    "Dagger.Mod.invoke(module)"
+}
+
+"""
+Convert a Dagger module name into an Elixir application name ("my-module" ->
+"my_module").
+
+It must not change: it derives the name the templates of earlier releases
+gave a module when it was created.
+"""
+let toElixirApplicationName(name: String!): String! {
+  name
+    .replaceMatches(`([A-Z]+)([A-Z][a-z])`, with: "$1_$2")
+    .replaceMatches(`([a-z0-9])([A-Z])`, with: "$1_$2")
+    .replaceMatches(`[^A-Za-z0-9]+`, with: "_")
+    .trim("_")
+    .toLower
+}
+
+"""
+Convert a Dagger module name into an Elixir module name ("my-module" ->
+"MyModule").
+
+It must not change: it derives the `defmodule` name the templates of earlier
+releases gave a module when it was created, and a divergence means the
+entrypoint names a module that does not exist.
+"""
+let toElixirModuleName(name: String!): String! {
+  toElixirApplicationName(name)
+    .split("_")
+    .map { word => word.rewriteMatches(`^.`) { first => first.string.toUpper } }
+    .join("")
+}

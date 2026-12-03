@@ -1,0 +1,293 @@
+"""
+Manage Dagger modules that use the Elixir SDK.
+"""
+type ElixirSdk {
+  # Matches `"sdk": { "source": "elixir" }` in a legacy dagger.json.
+  let legacyConfigPattern = "\"sdk\"\\s*:\\s*\\{[^}]*\"source\"\\s*:\\s*\"elixir\""
+
+  # Matches, in a CLI 1.0 dagger-module.toml, the `[entrypoint]` table this SDK
+  # writes, or a `[runtime]` table whose source names this SDK's runtime: the
+  # bare `elixir` name or the remote runtime ref, with or without a version
+  # suffix.
+  let tomlConfigPattern = "\\[entrypoint\\][^\\[]*source\\s*=\\s*\"(\\./)?dagger_sdk/entrypoint/?\"|\\[runtime\\][^\\[]*source\\s*=\\s*\"(elixir|github\\.com/dagger/elixir-sdk/runtime[^\"]*)\""
+
+  """
+  Config filenames that mark a Dagger module root: the CLI 1.0
+  `dagger-module.toml` (workspace-managed modules) and the legacy `dagger.json`.
+  A managed module is discovered by whichever it uses.
+  """
+  let moduleConfigFilenames: [String!]! = ["dagger-module.toml", "dagger.json"]
+
+  """
+  Marker filename that skips generate when found at or above an Elixir SDK module root.
+  """
+  pub skipGenerateFilename: String! = ".dagger-elixir-sdk-skip-generate"
+
+  """
+  Starter template rendered into a new module: default*, empty.
+
+  `default` is a small working module; `empty` is a bare object module. As an
+  SDK setting this is settable per workspace or per scope, which is how a
+  template reaches `generateScope` now that the engine owns the init call and
+  its signature is fixed.
+  """
+  pub template: String! = "default"
+
+  """
+  The Dagger release generation targets, from v1.0.0-beta.26 to
+  v1.0.0-beta.31: the API view of a module's bindings, its process's
+  DAGGER_CLIENT_VERSION and the Dagger version of its entrypoint's dang.toml.
+  Empty targets v1.0.0-beta.31. As an SDK setting this is settable per
+  workspace or per scope.
+  """
+  pub targetVersion: String! = ""
+
+  # Oldest first. The floor, v1.0.0-beta.26, is the identifier-casing cut, and
+  # the first release that runs a generated Dang entrypoint as this SDK writes
+  # it: it calls prebuild, and reads the Dagger version from dang.toml. The last
+  # is the default.
+  let targetReleases: [String!]! = [
+    "v1.0.0-beta.26",
+    "v1.0.0-beta.27",
+    "v1.0.0-beta.28",
+    "v1.0.0-beta.29",
+    "v1.0.0-beta.30",
+    "v1.0.0-beta.31",
+  ]
+
+  """
+  Return init templates tracked by this module.
+
+  Templates live under templates/<name> and are materialized into the new
+  module before generation. Passing an empty template to init uses the module
+  default.
+  """
+  pub templates: [Template!]! {
+    if (currentModule.source.exists("templates")) {
+      let root = currentModule.source.directory("templates")
+      root.entries.map { name =>
+        Template(
+          name: name.trimSuffix("/"),
+          source: root.directory(name),
+        )
+      }
+    } else {
+      directory.entries.map { name =>
+        Template(
+          name: name,
+          source: directory,
+        )
+      }
+    }
+  }
+
+  """
+  Find the Elixir client root that contains `ws.cwd`: the directory of the
+  nearest `mix.exs`, relative to the workspace root, or null when there is
+  none. The SDK vendored under `dagger_sdk/` has a `mix.exs` of its own; the
+  project that owns it answers instead.
+
+  The engine uses this to decide which scope a command run from a subdirectory
+  belongs to, as `dagger module client add` does.
+  """
+  pub findClientRoot(ws: Workspace!): String {
+    let found = ws.findUp("mix.exs")
+    if (found == null) {
+      null
+    } else {
+      let root = normalizePath(found.trimSuffix("mix.exs"))
+      if (root == "dagger_sdk") { "." } else { root.trimSuffix("/dagger_sdk") }
+    }
+  }
+
+  """
+  Generate one Elixir SDK scope.
+
+  `ws.cwd` is the scope the engine persisted for this SDK. A scope without a
+  module config is a module being created: the selected template's files that
+  the scope does not have are added before generation.
+
+  Generation vendors the Elixir SDK and the API bindings generated for the
+  target release, the core API's and the scope's clients', into
+  `<module>/dagger_sdk`, with the module's generated Dang entrypoint, and writes
+  the module's manifest. A scope without a module is a Mix project that calls
+  Dagger: it gets `dagger_sdk/` with its clients' bindings.
+
+  If the generate skip marker is present at or above the scope, the scope is
+  left untouched.
+  """
+  pub generateScope(
+    ws: Workspace!,
+    isModule: Boolean!,
+    name: String!,
+    clients: [ModuleSource!]!,
+  ): Workspace! {
+    let release = target("scope " + JSON.encode(normalizePath(ws.cwd)))
+    if (!isModule) {
+      Mod(
+        rootPath: normalizePath(ws.cwd),
+        ws: ws,
+        skipGenerateFilename: skipGenerateFilename,
+        targetVersion: release,
+        givenName: name,
+        clients: clients,
+      ).programGenerated(ws)
+    } else {
+      let seeded = if (exists(ws, "dagger-module.toml") or exists(ws, "dagger.json")) {
+        ws
+      } else {
+        seededModule(ws, name, release)
+      }
+
+      Mod(
+        rootPath: normalizePath(ws.cwd),
+        ws: seeded,
+        skipGenerateFilename: skipGenerateFilename,
+        targetVersion: release,
+        givenName: name,
+        clients: clients,
+      ).generatedWorkspace(seeded)
+    }
+  }
+
+  """
+  Seed a new module in `ws.cwd` with the files of the selected template that
+  it does not have.
+  """
+  let seededModule(ws: Workspace!, name: String!, release: String!): Workspace! {
+    let selectedTemplate = if (template == "") { "default" } else { template }
+
+    if (currentModule.source.exists("templates/" + selectedTemplate) == false) {
+      raise "unknown init template: " + template
+    } else {
+      let rendered = renderedTemplate(name, selectedTemplate, release)
+      rendered
+        .glob("**")
+        .filter { path => path.hasSuffix("/") == false and exists(ws, path) == false }
+        .reduce(ws) { seeded, path => seeded.withFile(path, rendered.file(path)) }
+    }
+  }
+
+  """
+  The release targetVersion names, in the v form without build metadata, or
+  the default when it is empty. A release outside targetReleases is refused;
+  subject names the module or scope it is refused for.
+  """
+  let target(subject: String!): String! {
+    let floor = targetReleases[0] ?? ""
+    let latest = targetReleases[targetReleases.length - 1] ?? ""
+    if (targetVersion == "") {
+      return latest
+    }
+    let release = "v" + (targetVersion.split("+")[0] ?? "").trimPrefix("v")
+    if (targetReleases.contains(release) == false) {
+      raise subject + " pins targetVersion " + JSON.encode(targetVersion) +
+        ", which this release of the Elixir SDK cannot generate for: it generates for " + floor +
+        ", the first release that names the API by its own version's rules, to " + latest +
+        ". Set targetVersion between " + floor + " and " + latest +
+        " in the scope's settings in dagger.toml, or remove it"
+    }
+    release
+  }
+
+  """
+  Whether a path exists relative to `ws.cwd`.
+  """
+  let exists(ws: Workspace!, path: String!): Boolean! {
+    ws.directory(".", include: [path]).exists(path)
+  }
+
+  """
+  Return the Elixir SDK module at or above a workspace path.
+
+  When `findUp` is true, `path` may point inside the module.
+  """
+  pub mod(ws: Workspace!, path: String! = ".", findUp: Boolean! = true): Mod! {
+    let modPath = if (findUp) {
+      let foundToml = ws.findUp("dagger-module.toml", path)
+      let foundJson = ws.findUp("dagger.json", path)
+      let tomlBase = if (foundToml == null) { null } else { configDir(foundToml, "dagger-module.toml") }
+      let jsonBase = if (foundJson == null) { null } else { configDir(foundJson, "dagger.json") }
+
+      if (tomlBase == null and jsonBase == null) {
+        raise "no Dagger module found containing path: " + path
+      } else if (tomlBase != null and pathDepth(tomlBase) > pathDepth(jsonBase)) {
+        validateConfig(ws, tomlBase, "dagger-module.toml", tomlConfigPattern, path)
+      } else if (jsonBase != null) {
+        validateConfig(ws, jsonBase, "dagger.json", legacyConfigPattern, path)
+      } else {
+        raise "no Dagger module found containing path: " + path
+      }
+    } else {
+      normalizePath(path)
+    }
+
+    Mod(
+      rootPath: modPath,
+      ws: ws,
+      skipGenerateFilename: skipGenerateFilename,
+      targetVersion: target("the module at " + modPath),
+      givenName: "",
+      clients: null,
+    )
+  }
+
+  """
+  Render an Elixir template for the module name: the engine's name for the
+  module's main object, by the rules of `release`, names its Elixir module, and
+  its snake_case the application and the main file. Files ending in `.tmpl` are
+  rendered and lose the suffix; the others are copied.
+  """
+  let renderedTemplate(name: String!, templateName: String!, release: String!): Directory! {
+    let source = currentModule.source.directory("templates/" + templateName)
+    let rules = naming(version: release)
+    let moduleType = rules.module(name: name).typeNames(names: [name])[0] ?? ""
+    let app = rules.formatIdentifiers(names: [name], casing: Casing.SNAKE)[0] ?? ""
+    source.glob("**").filter { path => path.hasSuffix("/") == false }.reduce(directory) { rendered, path =>
+      let contents = source.file(path).contents
+      let written = if (path.hasSuffix(".tmpl")) {
+        contents.replace("{{ .ModuleType }}", moduleType).replace("{{ .ModulePackage }}", app)
+      } else {
+        contents
+      }
+      rendered.withNewFile(path.trimSuffix(".tmpl").replace("{{.ModulePackage}}", app), written)
+    }
+  }
+
+  let normalizePath(path: String!): String! {
+    let normalized = path.trimPrefix("./").trimPrefix("/").trimSuffix("/")
+    if (normalized == "") { "." } else { normalized }
+  }
+
+  let pathDepth(path: String): Int! {
+    if (path == null) { -1 } else if (path == ".") { 0 } else { path.split("/").length }
+  }
+
+  let configDir(path: String!, filename: String!): String! {
+    normalizePath(path.trimPrefix("/").trimSuffix(filename))
+  }
+
+  """
+  Whether the module config at `base` declares this SDK's runtime.
+
+  A missing or unreadable config counts as a foreign module rather than an
+  error.
+  """
+  let usesElixirSdk(ws: Workspace!, base: String!, filename: String!, pattern: String!): Boolean! {
+    let configPath = if (base == ".") { filename } else { base + "/" + filename }
+    ws
+      .directory("/", include: [configPath])
+      .file(configPath)
+      .search(pattern: pattern, multiline: true, dotall: true, limit: 1)
+      .{{id}}
+      .length > 0 rescue { err: Error! => false }
+  }
+
+  let validateConfig(ws: Workspace!, base: String!, filename: String!, pattern: String!, requestedPath: String!): String! {
+    if (usesElixirSdk(ws, base, filename, pattern)) {
+      base
+    } else {
+      raise "Dagger module does not use the Elixir SDK: " + requestedPath
+    }
+  }
+}

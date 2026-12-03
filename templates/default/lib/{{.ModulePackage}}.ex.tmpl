@@ -1,0 +1,34 @@
+defmodule {{ .ModuleType }} do
+  @moduledoc """
+  Builds the workspace source in a container.
+  """
+
+  use Dagger.Mod.Object, name: "{{ .ModuleType }}"
+
+  object do
+    field :base_image_address, String.t(), doc: "Image the build runs on."
+    field :source, Dagger.Directory.t(), doc: "The workspace source."
+  end
+
+  defn init(
+         ws: Dagger.Workspace.t(),
+         base_image_address: {String.t(), default: "alpine:3.24"}
+       ) :: {{ .ModuleType }}.t() do
+    source =
+      ws
+      |> Dagger.Workspace.directory("/", exclude: ["**/.dagger", "**/.git"], gitignore: true)
+
+    %__MODULE__{source: source, base_image_address: base_image_address}
+  end
+
+  @doc """
+  A container with the workspace source, ready to build.
+  """
+  defn container(self) :: Dagger.Container.t() do
+    dag()
+    |> Dagger.Client.container()
+    |> Dagger.Container.from(self.base_image_address)
+    |> Dagger.Container.with_directory("/src", self.source)
+    |> Dagger.Container.with_workdir("/src")
+  end
+end

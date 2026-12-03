@@ -1,0 +1,40 @@
+let elixirImage = "elixir:1.20.5-otp-29-alpine@sha256:4d35769da01630e0e623a439a6487b892f724b8698bd98fbefdd487048e5f909"
+
+# Compiles the module and writes dagger-module: `elixir` with every compiled
+# application on the code path (through ERL_LIBS) and the consolidated
+# protocols ahead of them, which is the code path `mix run` would set up,
+# without starting Mix.
+let compileScript = "set -eu; mix compile; pa=''; for dir in /src/_build/prod/lib/*/consolidated; do if [ -d \"$dir\" ]; then pa=\"$pa -pa $dir\"; fi; done; printf '#!/bin/sh\\nexport ERL_LIBS=/src/_build/prod/lib\\nexec elixir%s \"$@\"\\n' \"$pa\" > /usr/local/bin/dagger-module; chmod +x /usr/local/bin/dagger-module"
+
+"""
+An Elixir module, compiled, with `dagger-module` to run it.
+
+Its dependencies compile first, from `mix.exs`, `mix.lock`, the configuration
+under `config/` and the vendored SDK under `dagger_sdk/`, copied by their
+contents: the engine keys a file of the module's source on the whole source, so
+an edit to the module's own code would otherwise compile its dependencies
+again. The execs opt out of Dagger in Dagger for the same reason: the engine
+keys a nested exec of an entrypoint on its module, source included.
+"""
+type ElixirModuleBuild {
+  pub source: Directory!
+
+  pub built: Container! {
+    let sdk = ["mix.exs"] + source.directory("dagger_sdk").glob("lib/**/*.ex")
+    let config = source.glob("config/**/*.exs")
+    let dependencies = (["mix.exs", "mix.lock"].filter { path => source.exists(path) } + config + sdk.map { path => "dagger_sdk/" + path })
+      .reduce(directory) { files, path => files.withNewFile(path, source.file(path).contents) }
+    container
+      .from(elixirImage)
+      .withExec(["apk", "add", "--no-cache", "git"], disableDaggerInDagger: true)
+      .withExec(["mix", "local.hex", "--force"], disableDaggerInDagger: true)
+      .withExec(["mix", "local.rebar", "--force"], disableDaggerInDagger: true)
+      .withEnvVariable("MIX_ENV", "prod")
+      .withEnvVariable("HEX_CACERTS_PATH", "/etc/ssl/certs/ca-certificates.crt")
+      .withWorkdir("/src")
+      .withDirectory("/src", dependencies)
+      .withExec(["mix", "do", "deps.get", "--only", "prod", "+", "deps.compile"], disableDaggerInDagger: true)
+      .withDirectory("/src", source, exclude: ["dagger_sdk", "_build", "deps"])
+      .withExec(["sh", "-c", compileScript], disableDaggerInDagger: true)
+  }
+}

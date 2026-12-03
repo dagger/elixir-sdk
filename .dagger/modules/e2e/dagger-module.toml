@@ -1,0 +1,17 @@
+name = "e2e"
+engineVersion = "v1.0.0-0"
+
+[runtime]
+  source = "dang"
+
+[[dependencies]]
+  name = "elixir-sdk"
+  source = "../../.."
+
+[[dependencies]]
+  name = "elixir-sdk-runtime"
+  source = "../../../runtime"
+
+[[dependencies]]
+  name = "codegen"
+  source = "../../../codegen"

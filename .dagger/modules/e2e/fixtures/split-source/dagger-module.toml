@@ -1,0 +1,9 @@
+name = "split-source"
+engineVersion = "v1.0.0-0"
+# The module config sits at the module root while the code lives in `.dagger/`,
+# the layout `dagger init` produces for an existing project. The generated
+# entrypoint builds from the module's own directory, so generation refuses it.
+source = ".dagger"
+
+[runtime]
+  source = "github.com/dagger/elixir-sdk/runtime"

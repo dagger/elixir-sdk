@@ -1,0 +1,630 @@
+"""
+End-to-end checks for Dagger modules written with the Elixir SDK.
+
+Each check generates a fixture module under `fixtures/` with this repository's
+SDK, in its own copy of the workspace, then drives it through the Dagger CLI
+the way a user would, so it exercises the whole stack: generation writes the
+module's Dang entrypoint, the engine runs it, and the module serves its API.
+
+The fixtures are sources only, without a manifest, and are intentionally *not*
+registered in the workspace `dagger.toml`, so `dagger generate` leaves them
+alone.
+
+The checks of a module's behaviour are ported from
+`core/integration/module_elixir_test.go` in the Dagger monorepo; one check per
+Go test function, with each Go subtest an assertion inside it. The others check
+what generation writes.
+"""
+let elixirImage = "elixir:1.20.5-otp-29-alpine@sha256:4d35769da01630e0e623a439a6487b892f724b8698bd98fbefdd487048e5f909"
+
+type E2e {
+  """
+  Workspace-root-relative path of the fixture modules.
+  """
+  let fixtureRoot: String! = ".dagger/modules/e2e/fixtures"
+
+  """
+  Black-box runner for a fixture module, generated as `dagger module init`
+  would: the fixture's directory as a module scope named after it.
+  """
+  let fixture(ws: Workspace!, name: String!, timeout: String! = "10m"): ModuleRunner! {
+    let path = fixtureRoot + "/" + name
+    runner(generated(ws, path, name), path, path, timeout)
+  }
+
+  """
+  The workspace, at its root, with the scope at path generated as a module
+  named name, with the SDK's targetVersion setting.
+  """
+  let generated(ws: Workspace!, path: String!, name: String!, targetVersion: String! = "", clients: [ModuleSource!]! = []): Workspace! {
+    elixirSdk(targetVersion: targetVersion)
+      .generateScope(ws.withWorkdir(path), isModule: true, name: name, clients: clients)
+      .withWorkdir(".")
+  }
+
+  """
+  Black-box runner for the module at path of a generated workspace, which sees
+  the workspace's files under view.
+  """
+  let runner(ws: Workspace!, path: String!, view: String!, timeout: String! = "10m"): ModuleRunner! {
+    ModuleRunner(
+      workspaceView: ws.directory("/", include: [view + "/**"]),
+      modulePath: path,
+      timeout: timeout,
+    )
+  }
+
+  """
+  The message generation fails with, or an empty string when it does not fail.
+  """
+  let refusal(generate: Workspace!): String! {
+    let cwd = generate.cwd rescue { err: Error => "failed: " + err.message }
+    if (cwd.hasPrefix("failed: ")) { cwd.trimPrefix("failed: ") } else { "" }
+  }
+
+  let contentsOf(ws: Workspace!, path: String!): String! {
+    ws.directory("/", include: [path]).file(path).contents
+  }
+
+  let exists(ws: Workspace!, path: String!): Boolean! {
+    ws.directory("/", include: [path]).exists(path)
+  }
+
+  """
+  Fail the current check when a condition is false.
+  """
+  let assert(condition: Boolean!, message: String!): Void {
+    if (condition == false) { raise message }
+    null
+  }
+
+  """
+  A nullable argument can be omitted, passed, or given a default in Elixir.
+  """
+  pub optionalValueCheck(ws: Workspace!): Void @check {
+    let defaults = fixture(ws, "defaults")
+
+    defaults.assertJsonString(["echo-else"], "default value if null", "a nullable argument should be null when omitted")
+    defaults.assertJsonString(["echo-else", "--value=foo"], "foo", "a nullable argument should take the value passed")
+    defaults.assertJsonString(["echo-value"], "foo", "an omitted argument should fall back to its default")
+    defaults.assertJsonString(["echo-value", "--value=bar"], "bar", "a passed argument should override its default")
+    defaults.assertJsonString(["call-echo-value"], "foo", "a default should also apply when the function is called from Elixir")
+    defaults.assertJsonString(["call-echo-else"], "default value if null", "a nullable argument should default to null when the function is called from Elixir")
+  }
+
+  """
+  `default_path` resolves a File or Directory argument from the module source.
+  """
+  pub defaultPathCheck(ws: Workspace!): Void @check {
+    let defaults = fixture(ws, "defaults")
+
+    # The runner's cwd is the workspace root, not the module root, so an
+    # explicit path is spelled from there. `file-name` returns the file's base
+    # name either way.
+    defaults.assertJsonString(
+      ["file-name", "--file=./" + fixtureRoot + "/defaults/mix.exs"],
+      "mix.exs",
+      "an explicit file argument should win over its default_path",
+    )
+    defaults.assertJsonString(["file-name"], "dagger-module.toml", "an omitted file argument should resolve its default_path")
+    defaults.assertJsonString(["file-names"], "defaults.ex", "an omitted directory argument should resolve its default_path")
+  }
+
+  """
+  `ignore` filters the entries of a Directory argument.
+  """
+  pub ignoreCheck(ws: Workspace!): Void @check {
+    let defaults = fixture(ws, "defaults")
+
+    let noIgnore = defaults.call(["files-no-ignore"]).stdout
+    assert(noIgnore.contains("dagger-module.toml"), "without ignore, dagger-module.toml should be present: " + noIgnore)
+    assert(noIgnore.contains("mix.exs"), "without ignore, mix.exs should be present: " + noIgnore)
+
+    let ignored = defaults.call(["files-ignore"]).stdout
+    assert(ignored.contains("dagger-module.toml"), "with ignore, dagger-module.toml should still be present: " + ignored)
+    assert(ignored.contains("mix.exs") == false, "with ignore, mix.exs should be filtered out: " + ignored)
+
+    let negIgnored = defaults.call(["files-neg-ignore"]).stdout
+    assert(negIgnored.contains("dagger-module.toml") == false, "with negated ignore, dagger-module.toml should be filtered out: " + negIgnored)
+    assert(negIgnored.contains("mix.exs") == false, "with negated ignore, mix.exs should be filtered out: " + negIgnored)
+    assert(negIgnored.contains("lib"), "with negated ignore, lib should be present: " + negIgnored)
+  }
+
+  """
+  A function can return the object it was called on.
+  """
+  pub returnSelfCheck(ws: Workspace!): Void @check {
+    fixture(ws, "self-object")
+      .assertJsonString(["foo", "message"], "bar", "a function returning self should carry its updated fields")
+  }
+
+  """
+  A function can return another object defined by the module, and chain into it.
+  """
+  pub returnChildObjectCheck(ws: Workspace!): Void @check {
+    let objects = fixture(ws, "objects")
+
+    objects.assertJsonString(["object-a", "message"], "Hello from A", "the module should return its child object")
+    objects.assertJsonString(["object-a", "object-b", "message"], "Hello from B", "a child object should return its own child")
+  }
+
+  """
+  An enum used only as an object field type is registered with the engine.
+
+  `ObjectsAuthKind` is named by `Objects.C.kind` and by nothing else — it is
+  never a function argument — so the SDK reaches it only by walking object
+  fields. Until it did, the module still loaded and still listed its functions,
+  but the engine rejected the field the moment the object was constructed, with
+  `missing mod type`.
+  """
+  pub enumFieldTypeCheck(ws: Workspace!): Void @check {
+    let objects = fixture(ws, "objects")
+
+    objects.assertJsonString(
+      ["object-c", "message"],
+      "Hello from C",
+      "an object carrying an enum-typed field should be constructible",
+    )
+    objects.assertJsonString(
+      ["object-c", "kind"],
+      "TOKEN",
+      "an enum-typed field should carry its member to the caller",
+    )
+  }
+
+  """
+  `init` accepts constructor arguments.
+  """
+  pub constructorArgCheck(ws: Workspace!): Void @check {
+    fixture(ws, "constructor-function")
+      .assertJsonString(["--name", "Elixir", "greeting"], "Hello, Elixir!", "the constructor argument should reach the object")
+  }
+
+  """
+  Enum arguments accept their values, honour defaults, and reject anything else.
+  """
+  pub enumArgCheck(ws: Workspace!): Void @check {
+    let defaults = fixture(ws, "defaults")
+
+    defaults.assertJsonString(["echo-enum", "--value=FOO"], "FOO", "an enum argument should take the value passed")
+    defaults.assertJsonString(["enum-value"], "FOO", "an omitted enum argument should fall back to its default")
+    defaults.assertJsonString(["enum-value", "--value=GAR"], "GAR", "a passed enum argument should override its default")
+
+    let wrong = defaults.tryCall(["enum-value", "--value=BAZ"])
+    assert(wrong.succeeded == false, "an enum argument should reject a value outside the enum")
+    assert(
+      wrong.stderr.contains("invalid argument \"BAZ\" for \"--value\" flag: value should be one of BAR,FOO,GAR"),
+      "the rejection should name the accepted values, got stderr:\n" + wrong.stderr,
+    )
+  }
+
+  """
+  An enum member whose declared wire value differs from its key round-trips.
+
+  `AliasEnum` spells every member as `KEY: "value"`, so the key and the wire
+  value can never be mistaken for one another. The engine names members by their
+  key and hands that name back to the module, while the declared value is what
+  the member registers as its `value` -- what a dependent SDK generates its
+  constant from.
+  """
+  pub enumAliasValueCheck(ws: Workspace!): Void @check {
+    let defaults = fixture(ws, "defaults")
+
+    defaults.assertJsonString(
+      ["echo-alias-enum", "--value=UNKNOWN"],
+      "UNKNOWN",
+      "an aliased enum member should decode to its key, not its wire value",
+    )
+    defaults.assertJsonString(
+      ["echo-alias-enum", "--value=LOW"],
+      "LOW",
+      "an aliased enum member with a doc should decode to its key too",
+    )
+    defaults.assertJsonString(
+      ["alias-enum-round-trip", "--value=UNKNOWN"],
+      "UNKNOWN",
+      "an aliased enum member returned from a function should reach the caller",
+    )
+    defaults.assertJsonString(
+      ["alias-enum-wire-value", "--value=UNKNOWN"],
+      "unknown",
+      "the declared wire value should still be reachable from the decoded key",
+    )
+
+    # `AliasEnum.HIGH` declares "critical", so a default registered from its wire
+    # value would name a member the enum does not have.
+    defaults.assertJsonString(
+      ["alias-enum-default"],
+      "HIGH",
+      "an omitted aliased enum argument should fall back to its default",
+    )
+    defaults.assertJsonString(
+      ["alias-enum-default", "--value=LOW"],
+      "LOW",
+      "a passed aliased enum member should override its default",
+    )
+
+    # The members are named by their keys, so those -- not the declared wire
+    # values -- are what the engine offers as the accepted values.
+    let wrong = defaults.tryCall(["echo-alias-enum", "--value=CRITICAL"])
+    assert(wrong.succeeded == false, "a declared wire value should not name a member")
+    assert(
+      wrong.stderr.contains("invalid argument \"CRITICAL\" for \"--value\" flag: value should be one of HIGH,LOW,UNKNOWN"),
+      "the members should be named by their keys, got stderr:\n" + wrong.stderr,
+    )
+  }
+
+  """
+  A failing function reaches the caller as an error, not as an opaque exit.
+
+  Every assertion below spells the `Error: ` prefix out: the module process
+  reports its failure to the engine, in the engine's error file or the last
+  marker line of its stderr, so the CLI shows the function's error rather than
+  the process exiting (`call function "...": exit code: 1`).
+  """
+  pub returnErrorCheck(ws: Workspace!): Void @check {
+    let errors = fixture(ws, "errors")
+
+    let returned = errors.tryCall(["return-error"])
+    returned.assertFailure
+    assert(
+      returned.output.contains("Error: cannot find the potato"),
+      "a returned error should reach the caller as its own message:\n" + returned.output,
+    )
+
+    let raised = errors.tryCall(["raise-error"])
+    raised.assertFailure
+    assert(
+      raised.output.contains("Error: RuntimeError: the potato exploded"),
+      "a raised exception should reach the caller with its type:\n" + raised.output,
+    )
+
+    let thrown = errors.tryCall(["throw-error"])
+    thrown.assertFailure
+    assert(
+      thrown.output.contains("Error: ** (throw) :no_potato"),
+      "a throw should reach the caller as an error too:\n" + thrown.output,
+    )
+  }
+
+  """
+  An API error keeps its extensions across the module boundary.
+
+  A failed exec is the case that matters: its `cmd`, `exitCode`, `stdout` and
+  `stderr` live in the extensions of the API error, so they only reach the
+  caller if the module process reports them with its error.
+  """
+  pub errorExtensionsCheck(ws: Workspace!): Void @check {
+    let errors = fixture(ws, "errors")
+
+    let failed = errors.tryCall(["exec-error"])
+    failed.assertFailure
+    assert(
+      failed.output.contains("Error: input: container.from.withExec.stdout exit code: 3"),
+      "a nested exec error should surface as itself, not as the module exiting:\n" + failed.output,
+    )
+
+    # The shape the extensions are decoded back into, which is what the module
+    # merges into the error it returns. Asserted with `contains` rather than
+    # `assertJsonString` because the expected value holds `>` and `&`, which
+    # `toJSON` escapes and the CLI's own JSON output does not.
+    let details = errors.call(["exec-error-details"]).stdout
+    assert(
+      details.contains("cmd=sh -c echo to-stdout; echo to-stderr >&2; exit 3"),
+      "an ExecError should carry the cmd of the failed exec, got: " + details,
+    )
+    assert(
+      details.contains("exitCode=3 stdout=to-stdout stderr=to-stderr"),
+      "an ExecError should carry the exit code and streams of the failed exec, got: " + details,
+    )
+  }
+
+  """
+  A module works with the `Req` GraphQL client adapter.
+  """
+  pub reqAdapterCheck(ws: Workspace!): Void @check {
+    fixture(ws, "req-adapter")
+      .assertJsonString(
+        ["container-echo", "--string-arg", "hello-from-req-adapter", "stdout"],
+        "hello-from-req-adapter\n",
+        "the module should reach the engine through the Req adapter",
+      )
+  }
+
+  """
+  The client API behaves the same against freshly generated bindings.
+
+  One check per test ported from `sdk/test/dagger/client_test.exs`. The
+  bindings under test are the ones generation writes for the target release,
+  so the checks cover code generation in a real environment as well as the
+  client itself.
+  """
+  pub clientApiCheck(ws: Workspace!): Void @check {
+    # This fixture runs 21 checks in a single `dagger check`, among them a git
+    # clone of dagger/dagger and two image builds. The 10m the other fixtures
+    # get is sized for a handful of calls.
+    fixture(ws, "client-api", timeout: "20m").check(["*"]).assertSuccess
+  }
+
+  """
+  Functions declared with the `:check` option are discovered and run as checks.
+  """
+  pub checkFunctionsCheck(ws: Workspace!): Void @check {
+    let checks = fixture(ws, "hello-with-checks")
+
+    let listed = checks.check(["-l"])
+    listed.assertSuccess
+    let names = listed.output
+    assert(names.contains("passing-check"), "passing-check should be listed: " + names)
+    assert(names.contains("failing-check"), "failing-check should be listed: " + names)
+    assert(names.contains("passing-container"), "passing-container should be listed: " + names)
+    assert(names.contains("failing-container"), "failing-container should be listed: " + names)
+
+    let passing = checks.check(["passing*"])
+    passing.assertSuccess
+    assert(passing.matches(`passing-check.*OK`), "passing-check should report OK:\n" + passing.output)
+    assert(passing.matches(`passing-container.*OK`), "passing-container should report OK:\n" + passing.output)
+
+    let failing = checks.check(["failing*"])
+    failing.assertFailure
+    assert(failing.matches(`failing-check.*ERROR`), "failing-check should report ERROR:\n" + failing.output)
+    assert(failing.matches(`failing-container.*ERROR`), "failing-container should report ERROR:\n" + failing.output)
+  }
+
+  """
+  Functions declared with the `:up` or `:agent` option are accepted by the engine.
+
+  The engine validates both shapes when it loads the module -- `@up` must return
+  `Service!` and take no required argument, `@agent` must have the
+  `agent(base: LLM!): LLM!` shape -- so a module carrying them loads at all only
+  when the SDK registered them correctly. Neither is a check, so neither is
+  discovered by `dagger check`.
+  """
+  pub upAndAgentFunctionsCheck(ws: Workspace!): Void @check {
+    let checks = fixture(ws, "hello-with-checks")
+
+    let listed = checks.check(["-l"])
+    listed.assertSuccess
+    let names = listed.output
+    assert(names.contains("up-service") == false, "up-service is not a check and should not be listed: " + names)
+    assert(names.contains("agent-middleware") == false, "agent-middleware is not a check and should not be listed: " + names)
+  }
+
+  """
+  Generation refuses a module whose source is not its own directory.
+
+  The `split-source` fixture keeps its `dagger-module.toml` at the module root
+  and points `source` at `.dagger/`, the layout a project gets when its Dagger
+  code lives in a subdirectory. The generated entrypoint builds from the
+  module's own directory, so generation refuses the module rather than move it.
+  """
+  pub splitSourceRefusedCheck(ws: Workspace!): Void @check {
+    let message = refusal(generated(ws, fixtureRoot + "/split-source", "split-source"))
+    assert(
+      message.contains("cannot move to the generated entrypoint") and message.contains("source \".dagger\""),
+      "a module whose source is not its directory should be refused for its source, got: " + message,
+    )
+  }
+
+  """
+  Functions declared with the `:generate` option are registered as generators.
+
+  Run as a check, a generator passes only when its changeset is empty --
+  a non-empty changeset means the generated output is stale. `dagger check`
+  includes each generator's staleness check by default; `--generated=false`
+  excludes them.
+  """
+  pub generateFunctionsCheck(ws: Workspace!): Void @check {
+    let gen = fixture(ws, "hello-with-generators")
+
+    let listed = gen.check(["-l"])
+    listed.assertSuccess
+    let names = listed.output
+    assert(names.contains("up-to-date-generator"), "up-to-date-generator should be listed: " + names)
+    assert(names.contains("stale-generator"), "stale-generator should be listed: " + names)
+    assert(
+      names.contains("plain-function") == false,
+      "plain-function is neither a check nor a generator and should not be listed: " + names
+    )
+
+    # --generated=false drops the generator-only functions.
+    let onlyChecks = gen.check(["-l", "--generated=false"])
+    onlyChecks.assertSuccess
+    let checkNames = onlyChecks.output
+    assert(
+      checkNames.contains("stale-generator") == false,
+      "stale-generator is generator-only and should be dropped by --generated=false: " + checkNames
+    )
+
+    # An empty changeset means the generated output is up to date.
+    let fresh = gen.check(["up-to-date-generator*"])
+    fresh.assertSuccess
+    assert(
+      fresh.matches(`up-to-date-generator.*OK`),
+      "up-to-date-generator produces no changes and should report OK:\n" + fresh.output
+    )
+
+    # A non-empty changeset means it is stale.
+    let stale = gen.check(["stale-generator*"])
+    stale.assertFailure
+    assert(
+      stale.matches(`stale-generator.*ERROR`),
+      "stale-generator produces changes and should report ERROR:\n" + stale.output
+    )
+  }
+
+  """
+  Generation targets v1.0.0-beta.31 by default: the module's dang.toml and its
+  process's client version declare it. The targetVersion setting pins a
+  release from v1.0.0-beta.26, and generation refuses one below it.
+  """
+  pub targetVersionCheck(ws: Workspace!): Void @check {
+    let path = fixtureRoot + "/self-object"
+    let config = path + "/dagger_sdk/entrypoint/dang.toml"
+    let latest = generated(ws, path, "self-object")
+    assert(contentsOf(latest, config).contains("dagger = \"v1.0.0-beta.31\""), "dang.toml should declare the target:\n" + contentsOf(latest, config))
+    assert(
+      contentsOf(latest, path + "/dagger_sdk/entrypoint/main.dang").contains("let clientVersion: String! = \"v1.0.0-beta.31\""),
+      "the module process should ask for the target's API",
+    )
+
+    let pinned = generated(ws, path, "self-object", targetVersion: "v1.0.0-beta.27")
+    assert(contentsOf(pinned, config).contains("dagger = \"v1.0.0-beta.27\""), "dang.toml should declare the pinned release:\n" + contentsOf(pinned, config))
+
+    let message = refusal(generated(ws, path, "self-object", targetVersion: "v1.0.0-beta.25"))
+    assert(message.contains("cannot generate for"), "a release below the floor should be refused, got: " + message)
+  }
+
+  """
+  A new module gets the template, named by the engine's rules, a manifest that
+  names its generated entrypoint and nothing else, and the entrypoint's files.
+  It answers a call, and a second generation changes nothing.
+  """
+  pub generatedEntrypointCheck(ws: Workspace!): Void @check {
+    let path = fixtureRoot + "/http-server"
+    let once = generated(ws.withNewFile("/" + path + "/.keep", ""), path, "http-server")
+    let manifest = contentsOf(once, path + "/dagger-module.toml")
+    assert(
+      manifest.contains("[entrypoint]") and manifest.contains("source = \"./dagger_sdk/entrypoint\"") and manifest.contains("engineVersion") == false,
+      "the manifest should name the generated entrypoint alone:\n" + manifest,
+    )
+    ["main.dang", "types.dang", "build.dang", "dang.toml"].map { file =>
+      assert(exists(once, path + "/dagger_sdk/entrypoint/" + file), "the entrypoint should have " + file)
+    }
+    assert(
+      contentsOf(once, path + "/lib/http_server.ex").contains("defmodule HTTPServer do"),
+      "the template should name the module as the engine names its main object",
+    )
+    assert(
+      contentsOf(once, path + "/.gitignore") == "/_build/\n/deps/\n!/dagger_sdk/\n!/dagger_sdk/**\n",
+      "the template's .gitignore should be followed by the re-inclusion of dagger_sdk/:\n" + contentsOf(once, path + "/.gitignore"),
+    )
+    assert(generated(once, path, "http-server").changes(once).isEmpty, "a second generation should change nothing")
+
+    runner(once, path, path).assertJsonString(["container", "with-exec", "--args", "pwd", "stdout"], "/src\n", "the new module should answer")
+  }
+
+  """
+  A module on this SDK's earlier runtime moves to the generated entrypoint and
+  answers. One with a dependency that no client of its scope provides is
+  refused.
+  """
+  pub migrationCheck(ws: Workspace!): Void @check {
+    let path = fixtureRoot + "/self-object"
+    let runtimeManifest = "name = \"self-object\"\nengineVersion = \"v1.0.0-0\"\n\n[runtime]\n  source = \"github.com/dagger/elixir-sdk/runtime\"\n"
+    let moved = generated(ws.withNewFile("/" + path + "/dagger-module.toml", runtimeManifest), path, "self-object")
+    let manifest = contentsOf(moved, path + "/dagger-module.toml")
+    assert(manifest.contains("[runtime]") == false and manifest.contains("[entrypoint]"), "the runtime should give way to the entrypoint:\n" + manifest)
+    # The fixture's .gitignore ignores /dagger_sdk, which holds the entrypoint.
+    assert(
+      contentsOf(moved, path + "/.gitignore").hasSuffix("!/dagger_sdk/\n!/dagger_sdk/**\n"),
+      "generation should re-include dagger_sdk/ in the module's .gitignore",
+    )
+    runner(moved, path, path).assertJsonString(["foo", "message"], "bar", "the moved module should answer")
+
+    let dependency = runtimeManifest + "\n[[dependencies]]\n  name = \"lister\"\n  source = \"../clients/lister\"\n"
+    let message = refusal(generated(ws.withNewFile("/" + path + "/dagger-module.toml", dependency), path, "self-object"))
+    assert(message.contains("lister, which no client of the scope provides"), "an unprovided dependency should be refused, got: " + message)
+  }
+
+  """
+  The earlier runtime refuses a module without its generated dagger_sdk/, and
+  says to run dagger generate.
+  """
+  pub ungeneratedModuleCheck(ws: Workspace!): Void @check {
+    let source = directory
+      .withNewFile("dagger-module.toml", "name = \"old\"\nengineVersion = \"v1.0.0-0\"\n\n[runtime]\nsource = \"dang\"\n")
+      .asModuleSource
+    let message = {
+      elixirSdkRuntime.moduleRuntime(modSource: source).sync
+      ""
+    } rescue { err: Error => err.message }
+    assert(message.contains("run dagger generate"), "an ungenerated module should be refused, got: " + message)
+  }
+
+  """
+  A module calls the module of its client, and a Mix project without a module
+  gets its clients' bindings.
+  """
+  pub clientsCheck(ws: Workspace!): Void @check {
+    let root = fixtureRoot + "/clients"
+    let lister = ws.moduleSource("/" + root + "/lister")
+    let caller = generated(ws, root + "/caller", "caller", clients: [lister])
+    assert(
+      contentsOf(caller, root + "/caller/dagger_sdk/lib/dagger/clients.ex").contains("{\"lister\", \"/" + root + "/lister\", \"\"}"),
+      "the module should serve its client by its path: " + contentsOf(caller, root + "/caller/dagger_sdk/lib/dagger/clients.ex"),
+    )
+    runner(caller, root + "/caller", root).assertJsonString(["greet"], "hello world", "the module should call its client")
+
+    let direct = {
+      elixirSdk.mod(ws: caller, path: root + "/caller", findUp: false).generate.isEmpty
+      ""
+    } rescue { err: Error => err.message }
+    assert(direct.contains("only its scope in dagger.toml lists"), "a direct generation should refuse a module with clients, got: " + direct)
+
+    let program = elixirSdk
+      .generateScope(ws.withWorkdir(root + "/program"), isModule: false, name: "", clients: [lister])
+      .withWorkdir(".")
+    let sdk = root + "/program/dagger_sdk"
+    assert(exists(program, sdk + "/lib/dagger/gen/lister.ex"), "the program should get its client's bindings")
+    assert(exists(program, root + "/program/dagger-module.toml") == false, "a program should get no manifest")
+    assert(
+      contentsOf(program, sdk + "/lib/dagger/core/version.ex").contains("\"1.0.0-beta.31\""),
+      "a program should provision the target's CLI",
+    )
+
+    # The program runs under dagger run, at the root of a Git repository that
+    # holds the client's module where the workspace has it.
+    let greeting = container
+      .from(elixirImage)
+      .withExec(["apk", "add", "--no-cache", "git"])
+      .withExec(["mix", "local.hex", "--force"])
+      .withExec(["mix", "local.rebar", "--force"])
+      .withFile("/usr/local/bin/dagger", container.from("registry.dagger.io/engine:" + (version.split("+")[0] ?? version)).file("/usr/local/bin/dagger"))
+      .withDirectory("/work", program.directory("/", include: [root + "/**"]))
+      .withWorkdir("/work")
+      .withExec(["git", "init", "--quiet"])
+      .withWorkdir("/work/" + root + "/program")
+      .withExec(["mix", "deps.get"])
+      .withExec(["dagger", "run", "mix", "run", "-e", "IO.puts(elem(Program.greet(), 1))"], experimentalPrivilegedNesting: true)
+      .stdout
+    assert(greeting.contains("hello world"), "the program should call its client: " + greeting)
+  }
+
+  """
+  findClientRoot answers with the directory of the nearest mix.exs: a module's
+  from its subdirectories and its vendored SDK, a plain Mix project's from its
+  own.
+  """
+  pub findClientRootCheck(ws: Workspace!): Void @check {
+    let module = fixtureRoot + "/self-object"
+    let vendored = ws.withNewFile("/" + module + "/dagger_sdk/mix.exs", "")
+    assert(elixirSdk.findClientRoot(vendored.withWorkdir(module + "/lib")) == module, "a module's subdirectory should answer with the module")
+    assert(elixirSdk.findClientRoot(vendored.withWorkdir(module + "/dagger_sdk")) == module, "the vendored SDK should answer with its module")
+    let program = fixtureRoot + "/clients/program"
+    assert(elixirSdk.findClientRoot(ws.withWorkdir(program + "/lib")) == program, "a Mix project should answer with its directory")
+  }
+
+  """
+  The engine's names keep every binding of the core API's name on the target
+  release: the bindings generated with them are those the generator's own rules
+  write.
+  """
+  pub engineNamesCheck(ws: Workspace!): Void @check {
+    let path = fixtureRoot + "/self-object"
+    let module = generated(ws, path, "self-object")
+    let schema = module.moduleSource("/" + path).introspectionSchemaJSON
+    let changes = module.directory("/" + path + "/dagger_sdk/lib/dagger/gen").changes(codegen.generate(introspectionJson: schema))
+    assert(changes.isEmpty, "the engine's names should rename no binding: " + toJSON(changes.modifiedPaths))
+  }
+
+  """
+  An object declared as a collection serves its keys and its items.
+  """
+  pub collectionsCheck(ws: Workspace!): Void @check {
+    let collections = fixture(ws, "collections")
+    let keys = collections.call(["items", "keys"]).stdout
+    assert(keys.contains("\"a\"") and keys.contains("\"b\""), "the collection should list its keys: " + keys)
+    collections.assertJsonString(["items", "get", "--key", "b", "name"], "b", "the collection should get an item by key")
+  }
+}

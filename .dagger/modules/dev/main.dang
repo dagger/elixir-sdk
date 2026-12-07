@@ -49,12 +49,14 @@ type Dev {
   """
   Run the client library's hermetic test suite.
 
-  Tests tagged :integration need a live engine and are excluded by default; see
-  sdk/test/test_helper.exs. Compiler warnings fail the check.
+  The suite runs through the ex-unit toolchain, which adds the ExUnitOtel
+  formatter so each test is traced as a span. Tests tagged :integration need a
+  live engine and are excluded by default; see sdk/test/test_helper.exs.
+  Compiler warnings fail the check.
   """
   pub sdkTest: Void @check {
-    devContainer
-      .withExec(["mix", "test", "--warnings-as-errors"])
+    exUnit(ws: ws, sourcePath: sourcePath, args: ["--warnings-as-errors"])
+      .testMix(devContainer)
       .sync
 
     null

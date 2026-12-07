@@ -3,3 +3,9 @@ engineVersion = "v1.0.0-0"
 
 [runtime]
 source = "dang"
+
+# ex-unit runs the client library's suite with the ExUnitOtel formatter, so
+# each test shows up as a span in the Dagger TUI and Dagger Cloud.
+[[dependencies]]
+  name = "ex-unit"
+  source = "github.com/wingyplus/ex-unit@6368a3c32bcfed28fead0e430a717697dbf47388"

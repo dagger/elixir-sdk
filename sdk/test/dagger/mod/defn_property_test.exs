@@ -90,7 +90,7 @@ defmodule Dagger.Mod.DefnPropertyTest do
     "#{name}: #{spec}"
   end
 
-  defp compile(sig) do
+  defp compile(sig, return \\ "String.t()") do
     mod = Module.concat(__MODULE__, "M#{System.unique_integer([:positive])}")
     params = Enum.map_join(sig.args, ", ", &render_arg/1)
 
@@ -106,25 +106,69 @@ defmodule Dagger.Mod.DefnPropertyTest do
       use Dagger.Mod.Object, name: "M"
       alias Dagger.Container, warn: false
 
+      # `mix test` compiles without debug info, which carries the typespecs.
+      @compile :debug_info
+
       object do
       end
 
-      defn fun(#{params}) :: String.t() do
+      defn fun(#{params}) :: #{return} do
         binding()
       end
     end
     """
 
+    {mod, binary, src} = compile_string(mod, src)
+    {mod, binary, src}
+  end
+
+  defp compile_string(mod, src) do
     modules = Code.with_diagnostics(fn -> Code.compile_string(src) end) |> elem(0)
-    assert Keyword.has_key?(modules, mod)
-    {mod, src}
+    assert {^mod, binary} = List.keyfind(modules, mod, 0), src
+    {mod, binary, src}
+  end
+
+  # A plain module that declares by hand the `@spec` `defn` should generate
+  # for `sig`: `t()` for `self`, then `name :: type` for each argument, and no
+  # trace of a default.
+  defp compile_reference(sig, return) do
+    mod = Module.concat(__MODULE__, "R#{System.unique_integer([:positive])}")
+    self_spec = if sig.self?, do: ["t()"], else: []
+    arg_specs = for {name, arg} <- sig.args, do: "#{name} :: #{arg.src}"
+    specs = Enum.join(self_spec ++ arg_specs, ", ")
+    params = Enum.map_join(self_spec ++ arg_specs, ", ", fn _ -> "_" end)
+
+    src = """
+    defmodule #{inspect(mod)} do
+      alias Dagger.Container, warn: false
+
+      @compile :debug_info
+
+      defstruct []
+      @type t() :: %__MODULE__{}
+
+      @spec fun(#{specs}) :: #{return}
+      def fun(#{params}), do: nil
+    end
+    """
+
+    compile_string(mod, src)
+  end
+
+  defp fetch_specs(binary) do
+    {:ok, specs} = Code.Typespec.fetch_specs(binary)
+
+    for {{name, arity}, clauses} <- specs do
+      {{name, arity},
+       Enum.map(clauses, &(Code.Typespec.spec_to_quoted(name, &1) |> Macro.to_string()))}
+    end
   end
 
   defp defaulted?(arg), do: arg.default != :none or arg.optional?
 
   property "defn registers what it declares and defines a callable function" do
     check all(sig <- signature(), max_runs: 200) do
-      {mod, src} = compile(sig)
+      {mod, _binary, src} = compile(sig)
       fun_def = mod.__object__(:function, :fun)
 
       assert fun_def.self == sig.self?, src
@@ -169,6 +213,23 @@ defmodule Dagger.Mod.DefnPropertyTest do
 
         assert result[name] == expected, src
       end
+    end
+  end
+
+  property "defn declares a typespec for the full arity only" do
+    check all(
+            sig <- signature(),
+            {return, _, _, _} <- arg_type(),
+            max_runs: 500
+          ) do
+      {_mod, binary, src} = compile(sig, return)
+      {_ref, ref_binary, ref_src} = compile_reference(sig, return)
+
+      arity = length(sig.args) + if(sig.self?, do: 1, else: 0)
+      specs = fetch_specs(binary)
+
+      assert [{{:fun, ^arity}, [_]}] = specs, src
+      assert specs == fetch_specs(ref_binary), src <> "\n" <> ref_src
     end
   end
 end

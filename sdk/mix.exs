@@ -29,6 +29,7 @@ defmodule Dagger.MixProject do
       {:nimble_options, "~> 1.0"},
       {:ex_doc, "~> 0.27", only: :dev, runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:stream_data, "~> 1.1", only: :test},
       {:req, "~> 0.8.0-rc.0", optional: true}
     ]
   end

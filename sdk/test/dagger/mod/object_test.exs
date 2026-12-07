@@ -96,7 +96,7 @@ defmodule Dagger.Mod.ObjectTest do
                      {:deprecated, nil},
                      {:default_path, nil},
                      {:doc, nil},
-                     {:type, {:optional, :string}},
+                     {:type, :string},
                      {:default, "Foo"}
                    ]
                  ],
@@ -170,6 +170,39 @@ defmodule Dagger.Mod.ObjectTest do
                  return: Dagger.Container
                }
              ]
+    end
+
+    test "aliased types" do
+      arg = fn type ->
+        [
+          {:ignore, nil},
+          {:deprecated, nil},
+          {:default_path, nil},
+          {:default, nil},
+          {:doc, nil},
+          {:type, type}
+        ]
+      end
+
+      assert AliasedTypes.__object__(:functions) == [
+               hello: %FunctionDef{self: false, args: [], return: Dagger.Void},
+               build: %FunctionDef{
+                 self: false,
+                 args: [
+                   dir: arg.(Dagger.Directory),
+                   extra: arg.({:optional, {:list, Dagger.Container}})
+                 ],
+                 return: Dagger.Container
+               },
+               with_dir: %FunctionDef{
+                 self: true,
+                 args: [dir: arg.(Dagger.Directory)],
+                 return: AliasedTypes
+               }
+             ]
+
+      assert [dir: %FieldDef{type: {:optional, Dagger.Directory}}] =
+               AliasedTypes.__object__(:fields)
     end
 
     test "list arguments" do

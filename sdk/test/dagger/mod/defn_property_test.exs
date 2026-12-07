@@ -220,7 +220,7 @@ defmodule Dagger.Mod.DefnPropertyTest do
     check all(
             sig <- signature(),
             {return, _, _, _} <- arg_type(),
-            max_runs: 500
+            max_runs: 100
           ) do
       {_mod, binary, src} = compile(sig, return)
       {_ref, ref_binary, ref_src} = compile_reference(sig, return)

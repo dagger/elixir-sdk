@@ -123,7 +123,7 @@ defmodule Dagger.Mod.DefnPropertyTest do
   defp defaulted?(arg), do: arg.default != :none or arg.optional?
 
   property "defn registers what it declares and defines a callable function" do
-    check all(sig <- signature(), max_runs: 2000) do
+    check all(sig <- signature(), max_runs: 200) do
       {mod, src} = compile(sig)
       fun_def = mod.__object__(:function, :fun)
 

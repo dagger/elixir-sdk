@@ -600,11 +600,6 @@ defmodule Dagger.Mod.Object do
 
   ## Optional
 
-  defp compile_typespec!({{{:., _, [module, :t]}, _, []} = type, [default: _default_value]})
-       when is_atom(module) do
-    {:optional, compile_typespec!(type)}
-  end
-
   defp compile_typespec!({:|, _, [type, nil]}) do
     {:optional, compile_typespec!(type)}
   end

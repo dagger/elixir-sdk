@@ -96,7 +96,7 @@ defmodule Dagger.Mod.ObjectTest do
                      {:deprecated, nil},
                      {:default_path, nil},
                      {:doc, nil},
-                     {:type, {:optional, :string}},
+                     {:type, :string},
                      {:default, "Foo"}
                    ]
                  ],

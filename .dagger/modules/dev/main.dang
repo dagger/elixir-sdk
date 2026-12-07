@@ -2,8 +2,9 @@ pub description = "Develop the Dagger Elixir SDK"
 
 
 """
-Dev tooling for this repository: lint and test the Elixir client library, and
-keep the pinned Elixir image in step with the module runtime.
+Dev tooling for this repository: lint and test the Elixir client library,
+regenerate its checked-in bindings, and keep the pinned Elixir image in step
+with the module runtime.
 
 Module scaffolding, code generation for user modules, and the module build are
 not here — they live in the root module (`elixir-sdk.dang`, `mod.dang`,
@@ -80,6 +81,30 @@ type Dev {
         acc.withNewFile(path, updated)
       }
       .changes(before)
+  }
+
+  """
+  Regenerate the checked-in bindings in `sdk/lib/dagger/gen` from the core API
+  alone.
+
+  They are generated as the SDK vendors them into a Mix program with no
+  clients, at the latest release it targets, so no module's types leak in from
+  the engine the generator happens to run against.
+  """
+  pub bindings: Changeset! @generate {
+    let program = "dev-bindings"
+    let generated = elixirSdk
+      .generateScope(
+        ws.withNewFile("/" + program + "/mix.exs", "").withNewFile("/" + program + "/dagger_sdk/mix.exs", "").withWorkdir(program),
+        isModule: false,
+        name: program,
+        clients: [],
+      )
+      .withWorkdir(".")
+      .directory("/" + program + "/dagger_sdk/lib/dagger/gen")
+    let gen = sourcePath + "/lib/dagger/gen"
+    let before = ws.directory("/", include: [sourcePath + "/**"])
+    before.withoutDirectory(gen).withDirectory(gen, generated).changes(before)
   }
 
   """

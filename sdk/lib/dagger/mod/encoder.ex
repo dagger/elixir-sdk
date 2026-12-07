@@ -95,6 +95,9 @@ defmodule Dagger.Mod.Encoder do
     end
   end
 
+  defp validate(nil, {:optional, _type}), do: {:ok, nil}
+  defp validate(value, {:optional, type}), do: validate(value, type)
+
   defp validate(_value, Dagger.Void) do
     {:ok, nil}
   end

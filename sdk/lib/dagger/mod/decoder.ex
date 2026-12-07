@@ -58,7 +58,9 @@ defmodule Dagger.Mod.Decoder do
   defp cast(nil, {:optional, _type}, _dag), do: {:ok, nil}
   defp cast(value, {:optional, type}, dag), do: cast(value, type, dag)
 
-  defp cast(value, module, dag) when (is_map(value) or is_binary(value)) and is_atom(module) do
+  defp cast(value, module, dag)
+       when (is_map(value) or is_binary(value)) and is_atom(module) and
+              module not in [:integer, :float, :boolean, :string] do
     Code.ensure_loaded!(module)
 
     case module.__kind__() do

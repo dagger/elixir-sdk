@@ -327,23 +327,7 @@ defmodule Dagger.Mod.ObjectTest do
     end
 
     test "self with an object declared after the defn" do
-      source = """
-      defmodule SelfBeforeObject do
-        use Dagger.Mod.Object, name: "SelfBeforeObject"
-
-        defn name(self) :: String.t() do
-          self.name
-        end
-
-        object do
-          field(:name, String.t())
-        end
-      end
-      """
-
-      modules = Code.compile_string(source, "self.ex")
-      assert Keyword.has_key?(modules, SelfBeforeObject)
-      assert SelfBeforeObject.name(struct(SelfBeforeObject, name: "potato")) == "potato"
+      assert SelfBeforeObject.name(%SelfBeforeObject{name: "potato"}) == "potato"
     end
 
     test "store the module name" do

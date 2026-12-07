@@ -1,9 +1,6 @@
 defmodule Dagger.Mod.Object.Meta do
   @moduledoc false
 
-  def from_options(options) when is_list(options) do
-  end
-
   def validate!(meta) do
     meta =
       Keyword.validate!(meta, [

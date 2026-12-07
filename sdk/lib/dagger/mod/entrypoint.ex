@@ -181,7 +181,10 @@ defmodule Dagger.Mod.Entrypoint do
 
     calls =
       for {fun, fun_def} <- functions, fun != :init do
-        wrap("withFunction", function(Helper.camelize(fun), fun_def, function_docs(docs, fun)))
+        wrap(
+          "withFunction",
+          function(Helper.camelize(fun), fun_def, Object.function_docs(docs, fun))
+        )
       end
 
     constructor =
@@ -229,15 +232,14 @@ defmodule Dagger.Mod.Entrypoint do
   end
 
   defp collection_key(%{type: {:list, key}}) do
-    if key in [:string, :integer, :float, :boolean] or
-         (is_atom(key) and key.__kind__() in [:scalar, :enum]),
-       do: key
+    if key in [:string, :integer, :float, :boolean] or Helper.kind(key) in [:scalar, :enum],
+      do: key
   end
 
   defp collection_key(_field_def), do: nil
 
   defp collection_get?(%{args: [{_name, arg_def}], return: return}, key),
-    do: arg_def[:type] == key and arg_def[:default] == nil and object?(return)
+    do: arg_def[:type] == key and arg_def[:default] == nil and Helper.kind(return) == :object
 
   defp collection_get?(_fun_def, _key), do: false
 
@@ -247,19 +249,14 @@ defmodule Dagger.Mod.Entrypoint do
   defp collection_delta?(field_def, _role),
     do: field_def.type in [Dagger.CollectionDelta, {:optional, Dagger.CollectionDelta}]
 
-  defp object?(type),
-    do: is_atom(type) and function_exported?(type, :__kind__, 0) and type.__kind__() == :object
-
   defp refuse(name, need), do: raise(ArgumentError, "the collection #{name} needs #{need}")
 
   defp constructor(name, functions, docs) do
     case functions[:init] do
       nil -> [~s|function("", typeDef.withObject(#{quote_string(name)}))|]
-      init -> function("", init, function_docs(docs, :init))
+      init -> function("", init, Object.function_docs(docs, :init))
     end
   end
-
-  defp function_docs(docs, name), do: Map.get(docs.functions, name, {nil, nil})
 
   defp function(name, fun_def, {doc, deprecated}) do
     ["function(#{quote_string(name)}, #{type_ref(fun_def.return)})"] ++

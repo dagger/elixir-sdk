@@ -553,3 +553,78 @@ defmodule CollectionWithoutNamedDelta do
     %CollectionItem{name: key}
   end
 end
+
+defmodule WrappedReturns.ListLeaf do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "WrappedReturnsListLeaf"
+
+  object do
+  end
+end
+
+defmodule WrappedReturns.OptionalLeaf do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "WrappedReturnsOptionalLeaf"
+
+  object do
+  end
+end
+
+defmodule WrappedReturns do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "WrappedReturns"
+
+  defn leaves() :: [WrappedReturns.ListLeaf.t()] do
+    []
+  end
+
+  defn maybe_leaf() :: WrappedReturns.OptionalLeaf.t() | nil do
+    nil
+  end
+end
+
+# Objects that return each other, away from the root, and one that returns
+# itself. The structs are built at run time, since each module refers to one
+# defined after it.
+defmodule Cycle.B do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "CycleB"
+
+  object do
+  end
+
+  defn c() :: Cycle.C.t() do
+    struct(Cycle.C)
+  end
+
+  defn again() :: Cycle.B.t() do
+    struct(Cycle.B)
+  end
+end
+
+defmodule Cycle.C do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "CycleC"
+
+  object do
+  end
+
+  defn b() :: Cycle.B.t() do
+    struct(Cycle.B)
+  end
+end
+
+defmodule Cycle do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "Cycle"
+
+  defn b() :: Cycle.B.t() do
+    struct(Cycle.B)
+  end
+end

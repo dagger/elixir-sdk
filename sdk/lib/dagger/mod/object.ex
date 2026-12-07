@@ -263,7 +263,9 @@ defmodule Dagger.Mod.Object do
     module |> docs() |> function_docs(name) |> elem(0)
   end
 
-  defp function_docs(docs, name), do: Map.get(docs.functions, name, {nil, nil})
+  @doc false
+  # The `{doc, deprecated}` of the function `name` in `docs/1`'s result.
+  def function_docs(docs, name), do: Map.get(docs.functions, name, {nil, nil})
 
   @doc false
   # Everything registration reads from the documentation of `module`, which

@@ -3,6 +3,8 @@ defmodule Dagger.Mod.Encoder do
   Provides set of functions for encoding value from function call.
   """
 
+  alias Dagger.Mod.Helper
+
   @doc """
   Validate the given `value` and encoding it.
   """
@@ -83,16 +85,7 @@ defmodule Dagger.Mod.Encoder do
   end
 
   defp validate(values, {:list, type}) when is_list(values) do
-    Enum.reduce_while(values, {:ok, []}, fn value, {:ok, acc} ->
-      case validate(value, type) do
-        {:ok, value} -> {:cont, {:ok, [value | acc]}}
-        error -> {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, values} -> {:ok, Enum.reverse(values)}
-      error -> error
-    end
+    Helper.map_ok(values, &validate(&1, type))
   end
 
   defp validate(_value, Dagger.Void) do
@@ -106,7 +99,7 @@ defmodule Dagger.Mod.Encoder do
   # The engine looks a returned enum member up by the name it was registered
   # under, which is its key.
   defp validate(key, module) when is_atom(key) and is_atom(module) do
-    if enum?(module) and key in Dagger.Mod.Enum.keys(module) do
+    if Helper.kind(module) == :enum and key in Dagger.Mod.Enum.keys(module) do
       {:ok, Atom.to_string(key)}
     else
       {:error, %Dagger.Mod.TypeMismatchError{value: key, type: module}}
@@ -115,11 +108,6 @@ defmodule Dagger.Mod.Encoder do
 
   defp validate(value, type) do
     {:error, %Dagger.Mod.TypeMismatchError{value: value, type: type}}
-  end
-
-  defp enum?(module) do
-    Code.ensure_loaded?(module) and function_exported?(module, :__kind__, 0) and
-      module.__kind__() == :enum
   end
 
   defp encode(value) do

@@ -1,28 +1,24 @@
 defmodule Dagger.Mod.Registry do
   @moduledoc false
 
+  alias Dagger.Mod.Helper
+
   defstruct modules: %{}, enums: []
 
   def register(root_module) do
-    root_module
-    |> traverse()
-    |> Enum.reduce(%__MODULE__{}, &put_module(&2, &1))
+    walk([root_module], MapSet.new(), %__MODULE__{})
   end
 
   def put_module(%__MODULE__{} = registry, module) when is_atom(module) do
-    if function_exported?(module, :__kind__, 0) do
-      case module.__kind__() do
-        :enum ->
-          %__MODULE__{registry | enums: [module | registry.enums]}
+    case Helper.kind(module) do
+      :enum ->
+        %__MODULE__{registry | enums: [module | registry.enums]}
 
-        :object ->
-          %__MODULE__{registry | modules: Map.put(registry.modules, module.__name__(), module)}
+      :object ->
+        %__MODULE__{registry | modules: Map.put(registry.modules, module.__name__(), module)}
 
-        _ ->
-          registry
-      end
-    else
-      registry
+      _ ->
+        registry
     end
   end
 
@@ -37,66 +33,52 @@ defmodule Dagger.Mod.Registry do
     end
   end
 
-  defp traverse(root_module) do
-    root_module.__object__(:functions)
-    |> traverse([collect_enums_from_fields(root_module), root_module])
+  # Registers every type reachable from the root, each once: the visited set
+  # is shared by the whole walk, so objects that return each other, directly
+  # or through others, are not walked again.
+  defp walk([], _seen, registry), do: registry
+
+  defp walk([module | rest], seen, registry) do
+    if MapSet.member?(seen, module) do
+      walk(rest, seen, registry)
+    else
+      walk(references(module) ++ rest, MapSet.put(seen, module), put_module(registry, module))
+    end
   end
 
-  defp traverse([], modules), do: modules |> List.flatten() |> Enum.uniq() |> Enum.reverse()
+  # The types a module object refers to that the registry holds: the enums
+  # among its field and argument types, and the module objects its functions
+  # return. An enum that only appears as a field type is never a function
+  # argument, so the fields count too, or the engine rejects the field with
+  # "missing mod type".
+  defp references(module) do
+    if Helper.mod_object?(module) do
+      functions = Keyword.values(module.__object__(:functions))
 
-  defp traverse([{_, fun_def} | funs], modules) do
-    enum_modules = collect_enums_from_funs(fun_def)
+      field_types =
+        Enum.map(module.__object__(:fields), fn {_name, field_def} -> field_def.type end)
 
-    ret_module = fun_def.return
+      arg_types = for fun_def <- functions, {_name, arg_def} <- fun_def.args, do: arg_def[:type]
 
-    additional_modules =
-      if object?(ret_module) and ret_module not in modules do
-        traverse(ret_module)
-      else
-        []
-      end
+      enums =
+        (field_types ++ arg_types)
+        |> Enum.map(&unwrap/1)
+        |> Enum.filter(&(Helper.kind(&1) == :enum))
 
-    modules_to_add = enum_modules ++ additional_modules
+      # A function may return a list of objects, or an optional one: the
+      # object is what gets registered.
+      returns =
+        functions
+        |> Enum.map(&unwrap(&1.return))
+        |> Enum.filter(&Helper.mod_object?/1)
 
-    traverse(funs, [modules_to_add | modules])
-  end
-
-  defp collect_enums_from_funs(fun_def) do
-    fun_def.args
-    |> Enum.flat_map(fn {_name, arg_def} ->
-      type = Keyword.fetch!(arg_def, :type)
-      collect_enums_from_args(type)
-    end)
-  end
-
-  # An enum that only appears as a field type is never a function argument, so
-  # walk the fields too or the engine rejects the field with "missing mod type".
-  defp collect_enums_from_fields(module) do
-    module.__object__(:fields)
-    |> Enum.flat_map(fn {_name, field_def} -> collect_enums_from_args(field_def.type) end)
-  end
-
-  defp collect_enums_from_args({:optional, type}), do: collect_enums_from_args(type)
-  defp collect_enums_from_args({:list, type}), do: collect_enums_from_args(type)
-
-  defp collect_enums_from_args(module) when is_atom(module) do
-    if Code.ensure_loaded?(module) and function_exported?(module, :__kind__, 0) and
-         module.__kind__() == :enum do
-      [module]
+      enums ++ returns
     else
       []
     end
   end
 
-  defp collect_enums_from_args(_), do: []
-
-  defp object?(:integer), do: false
-  defp object?(:float), do: false
-  defp object?(:boolean), do: false
-  defp object?(:string), do: false
-  defp object?({:list, type}), do: object?(type)
-  defp object?({:optional, type}), do: object?(type)
-
-  defp object?(type),
-    do: type.__kind__() == :object and function_exported?(type, :__object__, 1)
+  defp unwrap({:list, type}), do: unwrap(type)
+  defp unwrap({:optional, type}), do: unwrap(type)
+  defp unwrap(type), do: type
 end

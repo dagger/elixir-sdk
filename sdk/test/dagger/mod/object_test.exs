@@ -304,6 +304,48 @@ defmodule Dagger.Mod.ObjectTest do
       end
     end
 
+    test "self without an object points at the defn" do
+      source = """
+      defmodule SelfWithoutObject do
+        use Dagger.Mod.Object, name: "SelfWithoutObject"
+
+        defn name(self) :: String.t() do
+          self.name
+        end
+      end
+      """
+
+      error = assert_raise CompileError, fn -> Code.compile_string(source, "self.ex") end
+
+      assert error.file =~ "self.ex"
+      assert error.line == 4
+
+      assert error.description ==
+               "`defn name` takes `self`, but SelfWithoutObject declares no object. " <>
+                 "Declare one with `object do ... end`, even an empty one, " <>
+                 "or remove `self` from `defn name`"
+    end
+
+    test "self with an object declared after the defn" do
+      source = """
+      defmodule SelfBeforeObject do
+        use Dagger.Mod.Object, name: "SelfBeforeObject"
+
+        defn name(self) :: String.t() do
+          self.name
+        end
+
+        object do
+          field(:name, String.t())
+        end
+      end
+      """
+
+      modules = Code.compile_string(source, "self.ex")
+      assert Keyword.has_key?(modules, SelfBeforeObject)
+      assert SelfBeforeObject.name(struct(SelfBeforeObject, name: "potato")) == "potato"
+    end
+
     test "store the module name" do
       defmodule C do
         use Dagger.Mod.Object, name: "C"

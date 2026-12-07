@@ -288,8 +288,36 @@ defmodule Dagger.Mod.Object do
   defp deprecated(_metadata), do: nil
 
   defmacro __before_compile__(env) do
+    :ok = require_object_for_self!(env)
+
     quote do
       unquote(object_table(env))
+    end
+  end
+
+  # A function that takes `self` is typed as taking `t()`, which only `object/1`
+  # declares. Without it, Elixir rejects the spec with "type t/0 undefined",
+  # which names neither `self` nor the fix. This runs at the end of the module
+  # because `object/1` may come after the function.
+  defp require_object_for_self!(env) do
+    case Module.get_attribute(env.module, :dagger_self_defn) do
+      [] ->
+        :ok
+
+      self_defns ->
+        if Module.defines_type?(env.module, {:t, 0}) do
+          :ok
+        else
+          {name, line} = List.last(self_defns)
+
+          raise CompileError,
+            file: env.file,
+            line: line,
+            description:
+              "`defn #{name}` takes `self`, but #{inspect(env.module)} declares no object. " <>
+                "Declare one with `object do ... end`, even an empty one, " <>
+                "or remove `self` from `defn #{name}`"
+        end
     end
   end
 
@@ -340,6 +368,7 @@ defmodule Dagger.Mod.Object do
 
       Module.register_attribute(__MODULE__, :function, accumulate: true, persist: true)
       Module.register_attribute(__MODULE__, :field, accumulate: true, persist: true)
+      Module.register_attribute(__MODULE__, :dagger_self_defn, accumulate: true)
 
       @dagger_object_name unquote(name)
       @dagger_collection unquote(collection)
@@ -462,8 +491,13 @@ defmodule Dagger.Mod.Object do
     return_def = compile_typespec!(return)
     fun_opts = Options.normalize!(flag, opts, name)
     :ok = Options.validate_signature!(fun_opts, name, arg_defs, return_def)
+    {:"::", meta, _} = call
 
     quote do
+      if unquote(has_self?) do
+        @dagger_self_defn {unquote(name), unquote(meta[:line])}
+      end
+
       @function {unquote(name),
                  %Dagger.Mod.Object.FunctionDef{
                    self: unquote(has_self?),

@@ -4,6 +4,7 @@ defmodule Dagger.Mod.Decoder do
   """
 
   alias Dagger.Core.QueryBuilder, as: QB
+  alias Dagger.Mod.Helper
 
   @doc """
   Decode the given `value` into a proper `type`.
@@ -42,26 +43,14 @@ defmodule Dagger.Mod.Decoder do
   end
 
   defp cast(values, {:list, type}, dag) when is_list(values) do
-    values
-    |> Enum.reduce_while({:ok, []}, fn value, {:ok, acc} ->
-      case cast(value, type, dag) do
-        {:ok, value} -> {:cont, {:ok, [value | acc]}}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, values} -> {:ok, Enum.reverse(values)}
-      error -> error
-    end
+    Helper.map_ok(values, &cast(&1, type, dag))
   end
 
   defp cast(nil, {:optional, _type}, _dag), do: {:ok, nil}
   defp cast(value, {:optional, type}, dag), do: cast(value, type, dag)
 
   defp cast(value, module, dag) when (is_map(value) or is_binary(value)) and is_atom(module) do
-    Code.ensure_loaded!(module)
-
-    case module.__kind__() do
+    case Helper.kind(module) do
       :object ->
         if function_exported?(module, :__struct__, 0) do
           to_struct(value, module, dag)
@@ -78,6 +67,9 @@ defmodule Dagger.Mod.Decoder do
 
       :scalar ->
         {:ok, value}
+
+      nil ->
+        {:error, "Cannot cast value #{inspect(value)} to type #{inspect(module)}."}
     end
   end
 
@@ -98,21 +90,16 @@ defmodule Dagger.Mod.Decoder do
   # A module's own object arrives as its fields. A field that is absent or null
   # keeps the struct's default.
   defp to_struct(map, module, dag) when is_map(map) do
-    Enum.reduce_while(module.__object__(:fields), {:ok, []}, fn {name, field_def}, {:ok, acc} ->
-      case Map.get(map, Atom.to_string(name)) do
-        nil ->
-          {:cont, {:ok, acc}}
+    present =
+      module.__object__(:fields)
+      |> Enum.map(fn {name, field_def} -> {name, field_def.type, map[Atom.to_string(name)]} end)
+      |> Enum.reject(fn {_name, _type, value} -> is_nil(value) end)
 
-        value ->
-          case cast(value, field_def.type, dag) do
-            {:ok, value} -> {:cont, {:ok, [{name, value} | acc]}}
-            {:error, _} = error -> {:halt, error}
-          end
-      end
-    end)
-    |> case do
-      {:ok, fields} -> {:ok, struct(module, fields)}
-      error -> error
+    with {:ok, fields} <-
+           Helper.map_ok(present, fn {name, type, value} ->
+             with {:ok, value} <- cast(value, type, dag), do: {:ok, {name, value}}
+           end) do
+      {:ok, struct(module, fields)}
     end
   end
 end

@@ -57,6 +57,23 @@ defmodule Dagger.Mod.DecoderTest do
       assert {:ok, _} = Dagger.Container.sync(container)
     end
 
+    test "decode struct keeps a false field", %{dag: dag} do
+      assert {:ok, %ObjectFieldBoolean{name: "n", enabled: false}} =
+               Decoder.decode(
+                 json(%{"name" => "n", "enabled" => false}),
+                 ObjectFieldBoolean,
+                 dag
+               )
+    end
+
+    test "decode struct skips a null or absent field instead of casting it", %{dag: dag} do
+      assert {:ok, %ObjectFieldBoolean{name: nil, enabled: true}} =
+               Decoder.decode(json(%{"name" => nil, "enabled" => true}), ObjectFieldBoolean, dag)
+
+      assert {:ok, %ObjectFieldBoolean{name: nil, enabled: true}} =
+               Decoder.decode(json(%{"enabled" => true}), ObjectFieldBoolean, dag)
+    end
+
     test "decode struct with a field of the wrong type", %{dag: dag} do
       assert {:error, _} =
                Decoder.decode(json(%{"objects" => [%{"name" => 1}]}), ObjectDecodeFields, dag)

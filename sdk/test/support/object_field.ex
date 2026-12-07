@@ -84,3 +84,14 @@ defmodule ObjectDecodeFields do
     field(:note, String.t() | nil)
   end
 end
+
+defmodule ObjectFieldBoolean do
+  @moduledoc false
+
+  use Dagger.Mod.Object, name: "ObjectFieldBoolean"
+
+  object do
+    field(:name, String.t())
+    field(:enabled, boolean())
+  end
+end

@@ -62,6 +62,32 @@ defmodule ObjectArgAndReturn do
   end
 end
 
+defmodule AliasedTypes do
+  @moduledoc false
+  use Dagger.Mod.Object, name: "AliasedTypes"
+
+  alias Dagger.Container
+  alias Dagger.Directory, as: Dir
+  alias Dagger.Void
+
+  object do
+    field(:dir, Dir.t() | nil)
+  end
+
+  defn hello() :: Void.t() do
+    :ok
+  end
+
+  defn build(dir: Dir.t(), extra: [Container.t()] | nil) :: Container.t() do
+    _ = {dir, extra}
+    dag() |> Dagger.Client.container()
+  end
+
+  defn with_dir(self, dir: Dir.t()) :: __MODULE__.t() do
+    %{self | dir: dir}
+  end
+end
+
 defmodule ListArgs do
   @moduledoc false
   use Dagger.Mod.Object, name: "ListArg"

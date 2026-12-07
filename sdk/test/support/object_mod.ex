@@ -325,6 +325,19 @@ defmodule SelfObject do
   end
 end
 
+defmodule SelfBeforeObject do
+  @moduledoc false
+  use Dagger.Mod.Object, name: "SelfBeforeObject"
+
+  defn name(self) :: String.t() do
+    self.name
+  end
+
+  object do
+    field(:name, String.t())
+  end
+end
+
 defmodule ConstructorFunction do
   @moduledoc false
   use Dagger.Mod.Object, name: "ConstructorFunction"

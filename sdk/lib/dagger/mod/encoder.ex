@@ -103,7 +103,11 @@ defmodule Dagger.Mod.Encoder do
   end
 
   defp validate(%module{} = value, module) do
-    {:ok, value}
+    if function_exported?(module, :__object__, 1) do
+      validate_fields(value, module)
+    else
+      {:ok, value}
+    end
   end
 
   # The engine looks a returned enum member up by the name it was registered
@@ -118,6 +122,18 @@ defmodule Dagger.Mod.Encoder do
 
   defp validate(value, type) do
     {:error, %Dagger.Mod.TypeMismatchError{value: value, type: type}}
+  end
+
+  # A module's own object is returned as its fields, so each must be of the
+  # type it declares, the way the decoder reads it back.
+  defp validate_fields(value, module) do
+    Enum.reduce_while(module.__object__(:fields), {:ok, value}, fn {name, field_def},
+                                                                   {:ok, acc} ->
+      case validate(Map.fetch!(value, name), field_def.type) do
+        {:ok, field} -> {:cont, {:ok, Map.put(acc, name, field)}}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   defp enum?(module) do

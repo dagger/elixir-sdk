@@ -10,10 +10,9 @@ defmodule Dagger.Workspace do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Canonical Dagger address of the workspace location, or an opaque identity for synthetic workspaces.
@@ -27,26 +26,33 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return all agent middlewares from modules loaded in the workspace.
-  """
-  @spec agents(t(), [{:include, [String.t()]}]) :: Dagger.AgentGroup.t()
-  def agents(%__MODULE__{} = workspace, optional_args \\ []) do
-    query_builder =
-      workspace.query_builder |> QB.select("agents", include: optional_args[:include])
+  Discover static object artifacts from workspace modules without evaluating their values.
 
-    %Dagger.AgentGroup{
+  Omits the paths that the workspace's check.skip, generate.skip, and up.skip settings skip.
+  """
+  @spec artifacts(t(), [{:include, [String.t()]}]) :: Dagger.Artifacts.t()
+  def artifacts(%__MODULE__{} = workspace, optional_args \\ []) do
+    query_builder =
+      workspace.query_builder |> QB.select("artifacts", include: optional_args[:include])
+
+    %Dagger.Artifacts{
       query_builder: query_builder,
       client: workspace.client
     }
   end
 
   @doc """
-  Return this workspace's pending overlay changes.
+  Return this workspace's changes, with paths relative to its working directory.
+
+  Pass from to compare against an earlier workspace state. Omitting it preserves the cumulative behavior used by clients from before this argument was added.
   """
-  @spec changes(t()) :: Dagger.Changeset.t()
-  def changes(%__MODULE__{} = workspace) do
+  @spec changes(t(), [{:from, Dagger.Workspace.t()}]) :: Dagger.Changeset.t()
+  def changes(%__MODULE__{} = workspace, optional_args \\ []) do
     query_builder =
-      workspace.query_builder |> QB.select("changes")
+      workspace.query_builder
+      |> QB.select("changes",
+        from: if(optional_args[:from], do: Dagger.ID.id!(optional_args[:from]), else: nil)
+      )
 
     %Dagger.Changeset{
       query_builder: query_builder,
@@ -55,28 +61,42 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return all checks from modules loaded in the workspace.
+  Preview which source commits withCommitsFrom would apply, skip, or report as conflicting.
+
+  Results are ordered oldest first and account for earlier applicable commits in the same preview. The preview does not apply commits or write to the checkout.
+
+  A local receiver is snapshotted automatically; untracked files require interactive approval. Source uncommitted changes are ignored. Exceeding maxCommits fails rather than returning a partial preview. Divergent merge commits require manual integration.
   """
-  @spec checks(t(), [
-          {:include, [String.t()]},
-          {:skip, [String.t()]},
-          {:no_generate, boolean() | nil},
-          {:only_generate, boolean() | nil}
-        ]) :: Dagger.CheckGroup.t()
-  def checks(%__MODULE__{} = workspace, optional_args \\ []) do
+  @spec compare_commits_from(t(), Dagger.Workspace.t(), [
+          {:commits, [String.t()]},
+          {:max_commits, integer()}
+        ]) :: {:ok, [Dagger.WorkspaceCommitPick.t()]} | {:error, term()}
+  def compare_commits_from(
+        %__MODULE__{} = workspace,
+        %Dagger.Workspace{} = source,
+        optional_args \\ []
+      ) do
     query_builder =
       workspace.query_builder
-      |> QB.select("checks",
-        include: optional_args[:include],
-        skip: optional_args[:skip],
-        noGenerate: optional_args[:no_generate],
-        onlyGenerate: optional_args[:only_generate]
+      |> QB.select("compareCommitsFrom",
+        source: Dagger.ID.id!(source),
+        commits: optional_args[:commits],
+        maxCommits: optional_args[:max_commits]
       )
+      |> QB.select_fields(["id"])
 
-    %Dagger.CheckGroup{
-      query_builder: query_builder,
-      client: workspace.client
-    }
+    with {:ok, items} <- Client.execute(workspace.client, query_builder) do
+      {:ok,
+       for %{"id" => id} <- items do
+         %Dagger.WorkspaceCommitPick{
+           query_builder:
+             QB.query()
+             |> QB.select("node", id: id)
+             |> QB.inline_fragment("WorkspaceCommitPick"),
+           client: workspace.client
+         }
+       end}
+    end
   end
 
   @doc """
@@ -99,10 +119,12 @@ defmodule Dagger.Workspace do
 
   If key points to a table, returns flattened dotted-key output.
   """
-  @spec config_read(t(), [{:key, String.t() | nil}]) :: {:ok, String.t()} | {:error, term()}
+  @spec config_read(t(), [{:key, String.t()}, {:effective, boolean()}]) ::
+          {:ok, String.t()} | {:error, term()}
   def config_read(%__MODULE__{} = workspace, optional_args \\ []) do
     query_builder =
-      workspace.query_builder |> QB.select("configRead", key: optional_args[:key])
+      workspace.query_builder
+      |> QB.select("configRead", key: optional_args[:key], effective: optional_args[:effective])
 
     Client.execute(workspace.client, query_builder)
   end
@@ -123,6 +145,17 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
+  Return the selected SDK module's current scope at this workspace location.
+  """
+  @spec detect_scope(t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def detect_scope(%__MODULE__{} = workspace, sdk) when is_binary(sdk) do
+    query_builder =
+      workspace.query_builder |> QB.select("detectScope", sdk: sdk)
+
+    Client.execute(workspace.client, query_builder)
+  end
+
+  @doc """
   Returns a Directory from the workspace.
 
   Relative paths resolve from the workspace cwd. Absolute paths resolve from the workspace root.
@@ -130,9 +163,9 @@ defmodule Dagger.Workspace do
   @spec directory(t(), String.t(), [
           {:exclude, [String.t()]},
           {:include, [String.t()]},
-          {:gitignore, boolean() | nil}
+          {:gitignore, boolean()}
         ]) :: Dagger.Directory.t()
-  def directory(%__MODULE__{} = workspace, path, optional_args \\ []) do
+  def directory(%__MODULE__{} = workspace, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       workspace.query_builder
       |> QB.select("directory",
@@ -148,6 +181,20 @@ defmodule Dagger.Workspace do
     }
   end
 
+  @deprecated """
+  Use main.
+  """
+  @doc """
+  Compatibility alias for main.
+  """
+  @spec entrypoint(t()) :: {:ok, String.t()} | {:error, term()}
+  def entrypoint(%__MODULE__{} = workspace) do
+    query_builder =
+      workspace.query_builder |> QB.select("entrypoint")
+
+    Client.execute(workspace.client, query_builder)
+  end
+
   @doc """
   List named environments defined in the workspace configuration.
   """
@@ -160,12 +207,23 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Write this workspace's pending changes to its local Git workspace.
+  Write this workspace's commits and pending changes to a checkout on the calling client.
+
+  Path selects the destination; omitting it uses the calling client's current local workspace root, including when exporting a snapshot or committed workspace. Exported file paths are relative to the workspace root regardless of its working directory. This writes only to the client making the call, never the source's client.
+
+  A live workspace exported to its own checkout applies only its overlay edits, without capturing the whole checkout. This also applies with an explicit path. Pass from with the same live base to apply only changes since that overlay state.
+
+  Other exports integrate divergent commits by cherry-picking, preserve unrelated checkout edits, and refuse conflicts. Live inputs are snapshotted automatically; capturing untracked source files requires interactive approval. Stable inputs retain their baseline. Pass from to save only work since an earlier source value, including previously saved pending edits that are now committed.
   """
-  @spec export(t()) :: :ok | {:error, term()}
-  def export(%__MODULE__{} = workspace) do
+  @spec export(t(), [{:path, String.t()}, {:from, Dagger.Workspace.t()}]) ::
+          :ok | {:error, term()}
+  def export(%__MODULE__{} = workspace, optional_args \\ []) do
     query_builder =
-      workspace.query_builder |> QB.select("export")
+      workspace.query_builder
+      |> QB.select("export",
+        path: optional_args[:path],
+        from: if(optional_args[:from], do: Dagger.ID.id!(optional_args[:from]), else: nil)
+      )
 
     case Client.execute(workspace.client, query_builder) do
       {:ok, _} -> :ok
@@ -179,7 +237,7 @@ defmodule Dagger.Workspace do
   Relative paths resolve from the workspace cwd. Absolute paths resolve from the workspace root.
   """
   @spec file(t(), String.t()) :: Dagger.File.t()
-  def file(%__MODULE__{} = workspace, path) do
+  def file(%__MODULE__{} = workspace, path) when is_binary(path) do
     query_builder =
       workspace.query_builder |> QB.select("file", path: path)
 
@@ -187,6 +245,27 @@ defmodule Dagger.Workspace do
       query_builder: query_builder,
       client: workspace.client
     }
+  end
+
+  @doc """
+  Find project roots marked by any of the given filenames, starting from a path relative to the workspace cwd.
+
+  Returns cwd-relative directory paths for every marked directory at or below start, plus the nearest marked ancestor when start itself is not marked.
+
+  Each returned path is usable as-is with other workspace APIs, e.g. directory(path).
+  """
+  @spec find_roots(t(), [String.t()], [{:start, String.t()}, {:exclude, [String.t()]}]) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def find_roots(%__MODULE__{} = workspace, markers, optional_args \\ []) when is_list(markers) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("findRoots",
+        markers: markers,
+        start: optional_args[:start],
+        exclude: optional_args[:exclude]
+      )
+
+    Client.execute(workspace.client, query_builder)
   end
 
   @doc """
@@ -198,27 +277,13 @@ defmodule Dagger.Workspace do
 
   The search stops at the workspace root and will not traverse above it.
   """
-  @spec find_up(t(), String.t(), [{:from, String.t() | nil}]) ::
+  @spec find_up(t(), String.t(), [{:from, String.t()}]) ::
           {:ok, String.t() | nil} | {:error, term()}
-  def find_up(%__MODULE__{} = workspace, name, optional_args \\ []) do
+  def find_up(%__MODULE__{} = workspace, name, optional_args \\ []) when is_binary(name) do
     query_builder =
       workspace.query_builder |> QB.select("findUp", name: name, from: optional_args[:from])
 
     Client.execute(workspace.client, query_builder)
-  end
-
-  @doc """
-  Return all generators from modules loaded in the workspace.
-  """
-  @spec generators(t(), [{:include, [String.t()]}]) :: Dagger.GeneratorGroup.t()
-  def generators(%__MODULE__{} = workspace, optional_args \\ []) do
-    query_builder =
-      workspace.query_builder |> QB.select("generators", include: optional_args[:include])
-
-    %Dagger.GeneratorGroup{
-      query_builder: query_builder,
-      client: workspace.client
-    }
   end
 
   @doc """
@@ -241,7 +306,7 @@ defmodule Dagger.Workspace do
   Patterns match paths relative to the workspace root.
   """
   @spec glob(t(), String.t()) :: {:ok, [String.t()]} | {:error, term()}
-  def glob(%__MODULE__{} = workspace, pattern) do
+  def glob(%__MODULE__{} = workspace, pattern) when is_binary(pattern) do
     query_builder =
       workspace.query_builder |> QB.select("glob", pattern: pattern)
 
@@ -260,14 +325,45 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
+  Installed name of the module selected as the workspace main, or an empty string when none is selected.
+
+  Reflects the selected env's effective view. Fails if several modules are selected.
+  """
+  @spec main(t()) :: {:ok, String.t()} | {:error, term()}
+  def main(%__MODULE__{} = workspace) do
+    query_builder =
+      workspace.query_builder |> QB.select("main")
+
+    Client.execute(workspace.client, query_builder)
+  end
+
+  @doc """
   Plan the explicit migration needed for the current workspace.
+
+  Include installed local modules and their local dependencies. Other module candidates remain unchanged unless selected.
 
   The returned plan has an empty changeset and no steps when no migration is needed.
   """
-  @spec migrate(t()) :: Dagger.WorkspaceMigration.t()
-  def migrate(%__MODULE__{} = workspace) do
+  @spec migrate(t(), [{:modules, [String.t()]}]) :: Dagger.WorkspaceMigration.t()
+  def migrate(%__MODULE__{} = workspace, optional_args \\ []) do
     query_builder =
-      workspace.query_builder |> QB.select("migrate")
+      workspace.query_builder |> QB.select("migrate", modules: optional_args[:modules])
+
+    %Dagger.WorkspaceMigration{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Plan migration of one local module without migrating its dependencies or creating a workspace configuration.
+
+  Include SDK registration when a workspace configuration exists and remove obsolete generated-file ignore rules.
+  """
+  @spec migrate_module(t(), [{:path, String.t()}]) :: Dagger.WorkspaceMigration.t()
+  def migrate_module(%__MODULE__{} = workspace, optional_args \\ []) do
+    query_builder =
+      workspace.query_builder |> QB.select("migrateModule", path: optional_args[:path])
 
     %Dagger.WorkspaceMigration{
       query_builder: query_builder,
@@ -281,7 +377,7 @@ defmodule Dagger.Workspace do
   Reflects the selected env's effective view.
   """
   @spec module(t(), String.t()) :: Dagger.WorkspaceModule.t()
-  def module(%__MODULE__{} = workspace, name) do
+  def module(%__MODULE__{} = workspace, name) when is_binary(name) do
     query_builder =
       workspace.query_builder |> QB.select("module", name: name)
 
@@ -299,7 +395,7 @@ defmodule Dagger.Workspace do
   Fails if the path does not point to an initialized module.
   """
   @spec module_source(t(), String.t()) :: Dagger.ModuleSource.t()
-  def module_source(%__MODULE__{} = workspace, path) do
+  def module_source(%__MODULE__{} = workspace, path) when is_binary(path) do
     query_builder =
       workspace.query_builder |> QB.select("moduleSource", path: path)
 
@@ -334,14 +430,20 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return this workspace with its cached host reads invalidated, so subsequent file and directory reads re-read the live host instead of a snapshot cached earlier in the session.
-  """
-  @spec reloaded(t()) :: Dagger.Workspace.t()
-  def reloaded(%__MODULE__{} = workspace) do
-    query_builder =
-      workspace.query_builder |> QB.select("reloaded")
+  Resolve an address in this workspace.
 
-    %Dagger.Workspace{
+  A DAG address (dag://<path>) selects exactly one workspace artifact: artifacts.filterUri(value).one(). Its typed loaders use that artifact and never fall back to external resolution.
+
+  A value without the dag:// scheme keeps its external meaning, such as a container image reference.
+
+  The Address retains this workspace across module calls and ID reloads.
+  """
+  @spec resolve(t(), String.t()) :: Dagger.Address.t()
+  def resolve(%__MODULE__{} = workspace, value) when is_binary(value) do
+    query_builder =
+      workspace.query_builder |> QB.select("resolve", value: value)
+
+    %Dagger.Address{
       query_builder: query_builder,
       client: workspace.client
     }
@@ -351,7 +453,7 @@ defmodule Dagger.Workspace do
   An installed SDK, by name.
   """
   @spec sdk(t(), String.t()) :: Dagger.WorkspaceSDK.t()
-  def sdk(%__MODULE__{} = workspace, name) do
+  def sdk(%__MODULE__{} = workspace, name) when is_binary(name) do
     query_builder =
       workspace.query_builder |> QB.select("sdk", name: name)
 
@@ -393,16 +495,16 @@ defmodule Dagger.Workspace do
   @spec search(t(), String.t(), [
           {:paths, [String.t()]},
           {:globs, [String.t()]},
-          {:literal, boolean() | nil},
-          {:multiline, boolean() | nil},
-          {:dotall, boolean() | nil},
-          {:insensitive, boolean() | nil},
-          {:skip_ignored, boolean() | nil},
-          {:skip_hidden, boolean() | nil},
-          {:files_only, boolean() | nil},
-          {:limit, integer() | nil}
+          {:literal, boolean()},
+          {:multiline, boolean()},
+          {:dotall, boolean()},
+          {:insensitive, boolean()},
+          {:skip_ignored, boolean()},
+          {:skip_hidden, boolean()},
+          {:files_only, boolean()},
+          {:limit, integer()}
         ]) :: {:ok, [Dagger.SearchResult.t()]} | {:error, term()}
-  def search(%__MODULE__{} = workspace, pattern, optional_args \\ []) do
+  def search(%__MODULE__{} = workspace, pattern, optional_args \\ []) when is_binary(pattern) do
     query_builder =
       workspace.query_builder
       |> QB.select("search",
@@ -435,14 +537,26 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return all services from modules loaded in the workspace.
-  """
-  @spec services(t(), [{:include, [String.t()]}]) :: Dagger.UpGroup.t()
-  def services(%__MODULE__{} = workspace, optional_args \\ []) do
-    query_builder =
-      workspace.query_builder |> QB.select("services", include: optional_args[:include])
+  Return a snapshot of this workspace as a stable value.
 
-    %Dagger.UpGroup{
+  Git capture is a progressive enhancement: if the workspace has no Git repository or commits, or the client cannot capture Git, return this workspace unchanged. Approval rejections and capture failures remain errors.
+
+  Use the returned workspace for subsequent reads, edits, and module loading against the captured baseline. Snapshotting an existing stable value preserves its baseline; snapshot currentWorkspace again to capture later checkout changes.
+
+  Only the owning client can capture a local checkout. Tracked changes are captured automatically; untracked files require interactive approval. Remote Git refs are pinned to their resolved commits. Capturing leaves the checkout unchanged.
+
+  The recipe is portable when a remote can serve its base; otherwise it is frozen for this session only.
+
+  > #### Experimental {: .warning}
+  >
+  > Best-effort capture for resumable sessions; capture and fallback behavior may change.
+  """
+  @spec snapshot(t()) :: Dagger.Workspace.t()
+  def snapshot(%__MODULE__{} = workspace) do
+    query_builder =
+      workspace.query_builder |> QB.select("snapshot")
+
+    %Dagger.Workspace{
       query_builder: query_builder,
       client: workspace.client
     }
@@ -452,7 +566,7 @@ defmodule Dagger.Workspace do
   Return this workspace with a changeset applied, without mutating the source.
   """
   @spec with_changes(t(), Dagger.Changeset.t()) :: Dagger.Workspace.t()
-  def with_changes(%__MODULE__{} = workspace, changes) do
+  def with_changes(%__MODULE__{} = workspace, %Dagger.Changeset{} = changes) do
     query_builder =
       workspace.query_builder |> QB.select("withChanges", changes: Dagger.ID.id!(changes))
 
@@ -463,13 +577,138 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
+  Return this workspace with a generated module client added to one SDK scope.
+
+  Select the deepest detected or registered scope. Fail if several SDKs have that deepest scope.
+  """
+  @spec with_client(t(), String.t(), [{:sdk, String.t()}, {:settings, Dagger.JSON.t()}]) ::
+          Dagger.Workspace.t()
+  def with_client(%__MODULE__{} = workspace, module, optional_args \\ [])
+      when is_binary(module) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withClient",
+        module: module,
+        sdk: optional_args[:sdk],
+        settings: optional_args[:settings]
+      )
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Create a Git commit from a changeset and return a stable workspace with HEAD advanced.
+
+  The changeset is three-way merged into both HEAD and the frozen working tree. Compatible unselected edits remain uncommitted; incoming changes need not already be in the working tree. Conflicts with either tree fail without modifying the workspace. Empty changesets, or changes already present in HEAD, fail with nothing to commit.
+
+  A local workspace is snapshotted automatically before committing; untracked files require interactive approval. The host checkout is not modified.
+
+  Missing author fields are resolved from Git config in the calling client's working directory at commit time, then recorded explicitly for reproducible commits. Unconfigured fields default to Dagger and dagger@localhost.
+  """
+  @spec with_commit(t(), Dagger.Changeset.t(), String.t(), String.t(), [
+          {:author_name, String.t()},
+          {:author_email, String.t()},
+          {:signoff, boolean()}
+        ]) :: Dagger.Workspace.t()
+  def with_commit(
+        %__MODULE__{} = workspace,
+        %Dagger.Changeset{} = changes,
+        message,
+        date,
+        optional_args \\ []
+      )
+      when is_binary(message) and is_binary(date) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withCommit",
+        changes: Dagger.ID.id!(changes),
+        message: message,
+        date: date,
+        authorName: optional_args[:author_name],
+        authorEmail: optional_args[:author_email],
+        signoff: optional_args[:signoff]
+      )
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Integrate source commits into this workspace and return the result, preserving this workspace's uncommitted changes and metadata.
+
+  Fast-forward when the selected commits include all new ancestors of their tip; otherwise cherry-pick them oldest first. Already integrated commits and patches already present are skipped. Any conflict fails the operation. Source uncommitted changes are not transferred; merge them explicitly if needed. Use compareCommitsFrom to preview the integration.
+
+  A local receiver is snapshotted automatically; untracked files require interactive approval. The checkout is not modified. Export the result with an explicit path to write it to a checkout.
+
+  Cherry-picks preserve the source author and author date, use the calling client's Git config for committer identity, and reuse the source committer date for reproducible hashes. Origin trailers track cherry-picked commits. Divergent merge commits require manual integration.
+  """
+  @spec with_commits_from(t(), Dagger.Workspace.t(), [
+          {:commits, [String.t()]},
+          {:max_commits, integer()}
+        ]) :: Dagger.Workspace.t()
+  def with_commits_from(
+        %__MODULE__{} = workspace,
+        %Dagger.Workspace{} = source,
+        optional_args \\ []
+      ) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withCommitsFrom",
+        source: Dagger.ID.id!(source),
+        commits: optional_args[:commits],
+        maxCommits: optional_args[:max_commits]
+      )
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
   Return this workspace with a named config environment created.
   """
-  @spec with_config_env(t(), String.t(), [{:here, boolean() | nil}]) :: Dagger.Workspace.t()
-  def with_config_env(%__MODULE__{} = workspace, name, optional_args \\ []) do
+  @spec with_config_env(t(), String.t(), [{:here, boolean()}]) :: Dagger.Workspace.t()
+  def with_config_env(%__MODULE__{} = workspace, name, optional_args \\ [])
+      when is_binary(name) do
     query_builder =
       workspace.query_builder
       |> QB.select("withConfigEnv", name: name, here: optional_args[:here])
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Select the config environment carried by this workspace.
+  """
+  @spec with_config_environment(t(), String.t()) :: Dagger.Workspace.t()
+  def with_config_environment(%__MODULE__{} = workspace, name) when is_binary(name) do
+    query_builder =
+      workspace.query_builder |> QB.select("withConfigEnvironment", name: name)
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Select workspace-root-relative config and lockfile paths. Empty paths clear the selection.
+  """
+  @spec with_config_paths(t(), String.t(), String.t()) :: Dagger.Workspace.t()
+  def with_config_paths(%__MODULE__{} = workspace, config_file, lock_file)
+      when is_binary(config_file) and is_binary(lock_file) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withConfigPaths", configFile: config_file, lockFile: lock_file)
 
     %Dagger.Workspace{
       query_builder: query_builder,
@@ -484,9 +723,10 @@ defmodule Dagger.Workspace do
   """
   @spec with_config_value(t(), String.t(), String.t(), [
           {:values, [String.t()]},
-          {:here, boolean() | nil}
+          {:here, boolean()}
         ]) :: Dagger.Workspace.t()
-  def with_config_value(%__MODULE__{} = workspace, key, value, optional_args \\ []) do
+  def with_config_value(%__MODULE__{} = workspace, key, value, optional_args \\ [])
+      when is_binary(key) and is_binary(value) do
     query_builder =
       workspace.query_builder
       |> QB.select("withConfigValue",
@@ -503,25 +743,53 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return this workspace with a generated API client initialized.
+  Return this workspace with a directory merged into the given path, without mutating the source.
 
-  The SDK's generators run for the new client, so the returned workspace carries its generated bindings.
+  Anything already at the path stays, and files the source carries win, as with Directory.withDirectory. Use withNewDirectory to replace the path instead.
   """
-  @spec with_init_client(t(), String.t(), String.t(), String.t(), [
-          {:args, Dagger.JSON.t() | nil},
-          {:here, boolean() | nil},
-          {:no_generate, boolean() | nil}
-        ]) :: Dagger.Workspace.t()
-  def with_init_client(%__MODULE__{} = workspace, path, sdk, module, optional_args \\ []) do
+  @spec with_directory(t(), String.t(), Dagger.Directory.t()) :: Dagger.Workspace.t()
+  def with_directory(%__MODULE__{} = workspace, path, %Dagger.Directory{} = source)
+      when is_binary(path) do
     query_builder =
       workspace.query_builder
-      |> QB.select("withInitClient",
+      |> QB.select("withDirectory", path: path, source: Dagger.ID.id!(source))
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @deprecated """
+  Use withMain.
+  """
+  @doc """
+  Compatibility alias for withMain.
+  """
+  @spec with_entrypoint(t(), String.t()) :: Dagger.Workspace.t()
+  def with_entrypoint(%__MODULE__{} = workspace, name) when is_binary(name) do
+    query_builder =
+      workspace.query_builder |> QB.select("withEntrypoint", name: name)
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Return this workspace with a file added or replaced, without mutating the source.
+  """
+  @spec with_file(t(), String.t(), Dagger.File.t(), [{:permissions, integer()}]) ::
+          Dagger.Workspace.t()
+  def with_file(%__MODULE__{} = workspace, path, %Dagger.File{} = source, optional_args \\ [])
+      when is_binary(path) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withFile",
         path: path,
-        sdk: sdk,
-        module: module,
-        args: optional_args[:args],
-        here: optional_args[:here],
-        noGenerate: optional_args[:no_generate]
+        source: Dagger.ID.id!(source),
+        permissions: optional_args[:permissions]
       )
 
     %Dagger.Workspace{
@@ -531,31 +799,62 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return this workspace with a new module initialized.
+  Return this workspace with a location initialized as a module scope.
 
-  The SDK's generators run for the new module, so the returned workspace carries the generated code it needs to be loadable.
+  The selected SDK module records the scope and generates the module source.
   """
-  @spec with_init_module(t(), String.t(), String.t(), [
-          {:path, String.t() | nil},
-          {:source, String.t() | nil},
-          {:include, [String.t()]},
-          {:args, Dagger.JSON.t() | nil},
-          {:here, boolean() | nil},
-          {:no_generate, boolean() | nil}
+  @spec with_init_module(t(), String.t(), [
+          {:name, String.t()},
+          {:path, String.t()},
+          {:install, boolean()},
+          {:main, boolean()},
+          {:entrypoint, boolean()},
+          {:settings, Dagger.JSON.t()}
         ]) :: Dagger.Workspace.t()
-  def with_init_module(%__MODULE__{} = workspace, name, sdk, optional_args \\ []) do
+  def with_init_module(%__MODULE__{} = workspace, sdk, optional_args \\ []) when is_binary(sdk) do
     query_builder =
       workspace.query_builder
       |> QB.select("withInitModule",
-        name: name,
         sdk: sdk,
+        name: optional_args[:name],
         path: optional_args[:path],
-        source: optional_args[:source],
-        include: optional_args[:include],
-        args: optional_args[:args],
-        here: optional_args[:here],
-        noGenerate: optional_args[:no_generate]
+        install: optional_args[:install],
+        main: optional_args[:main],
+        entrypoint: optional_args[:entrypoint],
+        settings: optional_args[:settings]
       )
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Return this workspace with a native configuration, without changing an existing configuration.
+
+  Fail if legacy configuration needs workspace migration.
+  """
+  @spec with_initialized(t()) :: Dagger.Workspace.t()
+  def with_initialized(%__MODULE__{} = workspace) do
+    query_builder =
+      workspace.query_builder |> QB.select("withInitialized")
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Return this workspace with an installed module selected as its main.
+
+  Every other main selection is cleared. The main module lives in the base workspace config.
+  """
+  @spec with_main(t(), String.t()) :: Dagger.Workspace.t()
+  def with_main(%__MODULE__{} = workspace, name) when is_binary(name) do
+    query_builder =
+      workspace.query_builder |> QB.select("withMain", name: name)
 
     %Dagger.Workspace{
       query_builder: query_builder,
@@ -568,9 +867,9 @@ defmodule Dagger.Workspace do
 
   When the session selects an env, the module is recorded in that env's overlay and the env is created if missing.
   """
-  @spec with_module(t(), String.t(), [{:name, String.t() | nil}, {:here, boolean() | nil}]) ::
+  @spec with_module(t(), String.t(), [{:name, String.t()}, {:here, boolean()}]) ::
           Dagger.Workspace.t()
-  def with_module(%__MODULE__{} = workspace, ref, optional_args \\ []) do
+  def with_module(%__MODULE__{} = workspace, ref, optional_args \\ []) when is_binary(ref) do
     query_builder =
       workspace.query_builder
       |> QB.select("withModule", ref: ref, name: optional_args[:name], here: optional_args[:here])
@@ -582,12 +881,13 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return this workspace with a directory mounted read-only at the given path, without mutating the source.
+  Return this workspace with a directory mounted at the given path, without mutating the source.
 
-  Mounted content is readable through the normal workspace file tools but shadows the source at the mount path and stays out of the pending changeset: it never appears in changes, is never exported, and cannot be modified.
+  Mounted content is readable and editable through the normal workspace file tools but shadows the source at the mount path and stays out of the pending changeset: neither it nor edits to it appear in changes or are exported. Use withoutMount to remove the mount.
   """
   @spec with_mounted_directory(t(), String.t(), Dagger.Directory.t()) :: Dagger.Workspace.t()
-  def with_mounted_directory(%__MODULE__{} = workspace, path, source) do
+  def with_mounted_directory(%__MODULE__{} = workspace, path, %Dagger.Directory{} = source)
+      when is_binary(path) do
     query_builder =
       workspace.query_builder
       |> QB.select("withMountedDirectory", path: path, source: Dagger.ID.id!(source))
@@ -599,12 +899,13 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return this workspace with a file mounted read-only at the given path, without mutating the source.
+  Return this workspace with a file mounted at the given path, without mutating the source.
 
-  Mounted content is readable through the normal workspace file tools but shadows the source at the mount path and stays out of the pending changeset: it never appears in changes, is never exported, and cannot be modified.
+  Mounted content is readable and editable through the normal workspace file tools but shadows the source at the mount path and stays out of the pending changeset: neither it nor edits to it appear in changes or are exported. Use withoutMount to remove the mount.
   """
   @spec with_mounted_file(t(), String.t(), Dagger.File.t()) :: Dagger.Workspace.t()
-  def with_mounted_file(%__MODULE__{} = workspace, path, source) do
+  def with_mounted_file(%__MODULE__{} = workspace, path, %Dagger.File{} = source)
+      when is_binary(path) do
     query_builder =
       workspace.query_builder
       |> QB.select("withMountedFile", path: path, source: Dagger.ID.id!(source))
@@ -616,10 +917,13 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return this workspace with a directory added, without mutating the source.
+  Return this workspace with the given path replaced by a directory, without mutating the source.
+
+  The source becomes the entire contents of the path: anything already there that the source does not carry is removed. Use withDirectory to keep it instead.
   """
   @spec with_new_directory(t(), String.t(), Dagger.Directory.t()) :: Dagger.Workspace.t()
-  def with_new_directory(%__MODULE__{} = workspace, path, source) do
+  def with_new_directory(%__MODULE__{} = workspace, path, %Dagger.Directory{} = source)
+      when is_binary(path) do
     query_builder =
       workspace.query_builder
       |> QB.select("withNewDirectory", path: path, source: Dagger.ID.id!(source))
@@ -633,9 +937,10 @@ defmodule Dagger.Workspace do
   @doc """
   Return this workspace with a new or replaced file, without mutating the source.
   """
-  @spec with_new_file(t(), String.t(), String.t(), [{:permissions, integer() | nil}]) ::
+  @spec with_new_file(t(), String.t(), String.t(), [{:permissions, integer()}]) ::
           Dagger.Workspace.t()
-  def with_new_file(%__MODULE__{} = workspace, path, contents, optional_args \\ []) do
+  def with_new_file(%__MODULE__{} = workspace, path, contents, optional_args \\ [])
+      when is_binary(path) and is_binary(contents) do
     query_builder =
       workspace.query_builder
       |> QB.select("withNewFile",
@@ -651,17 +956,63 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
+  Return this workspace with the given Git-compatible patch file applied, without mutating the source.
+
+  Paths in the patch are relative to the workspace root, whatever its cwd, as `git diff` writes them. Sections for paths in a mount apply to the mounted content; a section cannot move a file across a mount boundary or delete a mount point.
+
+  > #### Experimental {: .warning}
+  >
+  > This API is highly experimental and may be removed or replaced entirely.
+  """
+  @spec with_patch_file(t(), Dagger.File.t(), [{:on_conflict, Dagger.PatchConflict.t()}]) ::
+          Dagger.Workspace.t()
+  def with_patch_file(%__MODULE__{} = workspace, %Dagger.File{} = patch, optional_args \\ []) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withPatchFile",
+        patch: Dagger.ID.id!(patch),
+        onConflict: optional_args[:on_conflict]
+      )
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Move this workspace's Git HEAD to a commit and return the resulting stable workspace.
+
+  A local workspace is snapshotted automatically before resetting; untracked files require interactive approval. The host checkout is not modified. By default the difference between the previous working tree and the target commit stays uncommitted, as with git reset --mixed, so history can be reworked and reapplied with withCommit — e.g. to amend the latest commit message, reset to its parent and commit again.
+
+  With hard, the working tree is reset to the commit and every uncommitted change is discarded.
+
+  Commits orphaned by the reset are not preserved: the frozen repository keeps reachable history only, so a reset cannot be undone by resetting forward again.
+  """
+  @spec with_reset(t(), String.t(), [{:hard, boolean()}]) :: Dagger.Workspace.t()
+  def with_reset(%__MODULE__{} = workspace, commit, optional_args \\ []) when is_binary(commit) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withReset", commit: commit, hard: optional_args[:hard])
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
   Return this workspace with an SDK installed in its config.
   """
   @spec with_sdk(t(), String.t(), [
-          {:name, String.t() | nil},
-          {:here, boolean() | nil},
-          {:as_sdk_name, String.t() | nil}
+          {:name, String.t()},
+          {:here, boolean()},
+          {:as_sdk_name, String.t()}
         ]) :: Dagger.Workspace.t()
-  def with_sdk(%__MODULE__{} = workspace, ref, optional_args \\ []) do
+  def with_sdk(%__MODULE__{} = workspace, ref, optional_args \\ []) when is_binary(ref) do
     query_builder =
       workspace.query_builder
-      |> QB.select("withSDK",
+      |> QB.select("withSdk",
         ref: ref,
         name: optional_args[:name],
         here: optional_args[:here],
@@ -675,12 +1026,85 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
-  Return this workspace with refreshed lockfile state.
+  Return this workspace with the selected module clients updated.
+
+  The engine re-reads the source of each selected client target and writes the lock entries that those targets reach.
+
+  The selected SDK module then regenerates every scope that owns one of the targets.
   """
-  @spec with_updated_lock(t()) :: Dagger.Workspace.t()
-  def with_updated_lock(%__MODULE__{} = workspace) do
+  @spec with_updated_clients(t(), [
+          {:modules, [String.t()]},
+          {:all, boolean()},
+          {:sdk, String.t()}
+        ]) :: Dagger.Workspace.t()
+  def with_updated_clients(%__MODULE__{} = workspace, optional_args \\ []) do
     query_builder =
-      workspace.query_builder |> QB.select("withUpdatedLock")
+      workspace.query_builder
+      |> QB.select("withUpdatedClients",
+        modules: optional_args[:modules],
+        all: optional_args[:all],
+        sdk: optional_args[:sdk]
+      )
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Return this workspace with refreshed lockfile state.
+
+  SDK client scopes are regenerated unless noGenerate is true.
+  """
+  @spec with_updated_lock(t(), [{:no_generate, boolean()}]) :: Dagger.Workspace.t()
+  def with_updated_lock(%__MODULE__{} = workspace, optional_args \\ []) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withUpdatedLock", noGenerate: optional_args[:no_generate])
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Return this workspace with updated module sources, versions and lockfile state.
+
+  An SDK client scope is regenerated when it targets an updated module.
+  """
+  @spec with_updated_modules(t(), [
+          {:names, [String.t()]},
+          {:version, String.t()},
+          {:source, String.t()}
+        ]) :: Dagger.Workspace.t()
+  def with_updated_modules(%__MODULE__{} = workspace, optional_args \\ []) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withUpdatedModules",
+        names: optional_args[:names],
+        version: optional_args[:version],
+        source: optional_args[:source]
+      )
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Return this workspace with the calling client's user-level config re-read and applied.
+
+  User-level config (the [workspaces.*] section of the Dagger config file) is read when a session loads its workspace, and snapshots keep that configuration. Call this to pick up edits made since, for example when an agent reloads its modules.
+
+  The entry is matched by the workspace's git origin remote. A workspace without one, or without a matching entry, gets no user-level config.
+  """
+  @spec with_user_config(t()) :: Dagger.Workspace.t()
+  def with_user_config(%__MODULE__{} = workspace) do
+    query_builder =
+      workspace.query_builder |> QB.select("withUserConfig")
 
     %Dagger.Workspace{
       query_builder: query_builder,
@@ -692,7 +1116,7 @@ defmodule Dagger.Workspace do
   Return this workspace with its working directory pointed at the given workspace-relative path.
   """
   @spec with_workdir(t(), String.t()) :: Dagger.Workspace.t()
-  def with_workdir(%__MODULE__{} = workspace, path) do
+  def with_workdir(%__MODULE__{} = workspace, path) when is_binary(path) do
     query_builder =
       workspace.query_builder |> QB.select("withWorkdir", path: path)
 
@@ -703,10 +1127,31 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
+  Return this workspace with a module client removed from the deepest matching recorded scope.
+
+  Fail if several SDKs have that deepest scope. The selected SDK module regenerates the complete scope.
+
+  If invalid client targets remain, save the removal and skip generation until those targets are corrected or removed.
+  """
+  @spec without_client(t(), String.t(), [{:sdk, String.t()}]) :: Dagger.Workspace.t()
+  def without_client(%__MODULE__{} = workspace, module, optional_args \\ [])
+      when is_binary(module) do
+    query_builder =
+      workspace.query_builder
+      |> QB.select("withoutClient", module: module, sdk: optional_args[:sdk])
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
   Return this workspace with a named config environment removed.
   """
-  @spec without_config_env(t(), String.t(), [{:here, boolean() | nil}]) :: Dagger.Workspace.t()
-  def without_config_env(%__MODULE__{} = workspace, name, optional_args \\ []) do
+  @spec without_config_env(t(), String.t(), [{:here, boolean()}]) :: Dagger.Workspace.t()
+  def without_config_env(%__MODULE__{} = workspace, name, optional_args \\ [])
+      when is_binary(name) do
     query_builder =
       workspace.query_builder
       |> QB.select("withoutConfigEnv", name: name, here: optional_args[:here])
@@ -724,8 +1169,9 @@ defmodule Dagger.Workspace do
 
   When the session selects an env, the key is scoped to that env's overlay.
   """
-  @spec without_config_value(t(), String.t(), [{:here, boolean() | nil}]) :: Dagger.Workspace.t()
-  def without_config_value(%__MODULE__{} = workspace, key, optional_args \\ []) do
+  @spec without_config_value(t(), String.t(), [{:here, boolean()}]) :: Dagger.Workspace.t()
+  def without_config_value(%__MODULE__{} = workspace, key, optional_args \\ [])
+      when is_binary(key) do
     query_builder =
       workspace.query_builder
       |> QB.select("withoutConfigValue", key: key, here: optional_args[:here])
@@ -740,9 +1186,26 @@ defmodule Dagger.Workspace do
   Return this workspace with a directory removed, without mutating the source.
   """
   @spec without_directory(t(), String.t()) :: Dagger.Workspace.t()
-  def without_directory(%__MODULE__{} = workspace, path) do
+  def without_directory(%__MODULE__{} = workspace, path) when is_binary(path) do
     query_builder =
       workspace.query_builder |> QB.select("withoutDirectory", path: path)
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @deprecated """
+  Use withoutMain.
+  """
+  @doc """
+  Compatibility alias for withoutMain.
+  """
+  @spec without_entrypoint(t()) :: Dagger.Workspace.t()
+  def without_entrypoint(%__MODULE__{} = workspace) do
+    query_builder =
+      workspace.query_builder |> QB.select("withoutEntrypoint")
 
     %Dagger.Workspace{
       query_builder: query_builder,
@@ -754,9 +1217,37 @@ defmodule Dagger.Workspace do
   Return this workspace with a file removed, without mutating the source.
   """
   @spec without_file(t(), String.t()) :: Dagger.Workspace.t()
-  def without_file(%__MODULE__{} = workspace, path) do
+  def without_file(%__MODULE__{} = workspace, path) when is_binary(path) do
     query_builder =
       workspace.query_builder |> QB.select("withoutFile", path: path)
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Return this workspace with files removed, without mutating the source.
+  """
+  @spec without_files(t(), [String.t()]) :: Dagger.Workspace.t()
+  def without_files(%__MODULE__{} = workspace, paths) when is_list(paths) do
+    query_builder =
+      workspace.query_builder |> QB.select("withoutFiles", paths: paths)
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
+  Return this workspace with no module selected as its main.
+  """
+  @spec without_main(t()) :: Dagger.Workspace.t()
+  def without_main(%__MODULE__{} = workspace) do
+    query_builder =
+      workspace.query_builder |> QB.select("withoutMain")
 
     %Dagger.Workspace{
       query_builder: query_builder,
@@ -769,8 +1260,8 @@ defmodule Dagger.Workspace do
 
   When the session selects an env, only that env's overlay entry is removed.
   """
-  @spec without_module(t(), String.t(), [{:here, boolean() | nil}]) :: Dagger.Workspace.t()
-  def without_module(%__MODULE__{} = workspace, name, optional_args \\ []) do
+  @spec without_module(t(), String.t(), [{:here, boolean()}]) :: Dagger.Workspace.t()
+  def without_module(%__MODULE__{} = workspace, name, optional_args \\ []) when is_binary(name) do
     query_builder =
       workspace.query_builder
       |> QB.select("withoutModule", name: name, here: optional_args[:here])
@@ -782,12 +1273,28 @@ defmodule Dagger.Workspace do
   end
 
   @doc """
+  Return this workspace with the content mounted at the given path unmounted.
+
+  Removes directory and file mounts at or below the path, revealing the underlying workspace content. Other mounts and pending changes are preserved.
+  """
+  @spec without_mount(t(), String.t()) :: Dagger.Workspace.t()
+  def without_mount(%__MODULE__{} = workspace, path) when is_binary(path) do
+    query_builder =
+      workspace.query_builder |> QB.select("withoutMount", path: path)
+
+    %Dagger.Workspace{
+      query_builder: query_builder,
+      client: workspace.client
+    }
+  end
+
+  @doc """
   Return this workspace with an SDK removed from its config.
   """
-  @spec without_sdk(t(), String.t(), [{:here, boolean() | nil}]) :: Dagger.Workspace.t()
-  def without_sdk(%__MODULE__{} = workspace, name, optional_args \\ []) do
+  @spec without_sdk(t(), String.t(), [{:here, boolean()}]) :: Dagger.Workspace.t()
+  def without_sdk(%__MODULE__{} = workspace, name, optional_args \\ []) when is_binary(name) do
     query_builder =
-      workspace.query_builder |> QB.select("withoutSDK", name: name, here: optional_args[:here])
+      workspace.query_builder |> QB.select("withoutSdk", name: name, here: optional_args[:here])
 
     %Dagger.Workspace{
       query_builder: query_builder,

@@ -13,12 +13,12 @@ defmodule Dagger.File do
   @derive Dagger.Sync
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Parse as an env file
   """
-  @spec as_env_file(t(), [{:expand, boolean() | nil}]) :: Dagger.EnvFile.t()
+  @spec as_env_file(t(), [{:expand, boolean()}]) :: Dagger.EnvFile.t()
   def as_env_file(%__MODULE__{} = file, optional_args \\ []) do
     query_builder =
       file.query_builder |> QB.select("asEnvFile", expand: optional_args[:expand])
@@ -30,12 +30,26 @@ defmodule Dagger.File do
   end
 
   @doc """
+  Interpret this file as a Git bundle by lazily parsing its header.
+  """
+  @spec as_git_bundle(t()) :: Dagger.GitBundle.t()
+  def as_git_bundle(%__MODULE__{} = file) do
+    query_builder =
+      file.query_builder |> QB.select("asGitBundle")
+
+    %Dagger.GitBundle{
+      query_builder: query_builder,
+      client: file.client
+    }
+  end
+
+  @doc """
   Parse the file contents as JSON.
   """
   @spec as_json(t()) :: Dagger.JSONValue.t()
   def as_json(%__MODULE__{} = file) do
     query_builder =
-      file.query_builder |> QB.select("asJSON")
+      file.query_builder |> QB.select("asJson")
 
     %Dagger.JSONValue{
       query_builder: query_builder,
@@ -47,7 +61,7 @@ defmodule Dagger.File do
   Change the owner of the file recursively.
   """
   @spec chown(t(), String.t()) :: Dagger.File.t()
-  def chown(%__MODULE__{} = file, owner) do
+  def chown(%__MODULE__{} = file, owner) when is_binary(owner) do
     query_builder =
       file.query_builder |> QB.select("chown", owner: owner)
 
@@ -60,7 +74,7 @@ defmodule Dagger.File do
   @doc """
   Retrieves the contents of the file.
   """
-  @spec contents(t(), [{:offset_lines, integer() | nil}, {:limit_lines, integer() | nil}]) ::
+  @spec contents(t(), [{:offset_lines, integer()}, {:limit_lines, integer()}]) ::
           {:ok, String.t()} | {:error, term()}
   def contents(%__MODULE__{} = file, optional_args \\ []) do
     query_builder =
@@ -76,8 +90,7 @@ defmodule Dagger.File do
   @doc """
   Return the file's digest. The format of the digest is not guaranteed to be stable between releases of Dagger. It is guaranteed to be stable between invocations of the same Dagger engine.
   """
-  @spec digest(t(), [{:exclude_metadata, boolean() | nil}]) ::
-          {:ok, String.t()} | {:error, term()}
+  @spec digest(t(), [{:exclude_metadata, boolean()}]) :: {:ok, String.t()} | {:error, term()}
   def digest(%__MODULE__{} = file, optional_args \\ []) do
     query_builder =
       file.query_builder |> QB.select("digest", excludeMetadata: optional_args[:exclude_metadata])
@@ -88,9 +101,9 @@ defmodule Dagger.File do
   @doc """
   Writes the file to a file path on the host.
   """
-  @spec export(t(), String.t(), [{:allow_parent_dir_path, boolean() | nil}]) ::
+  @spec export(t(), String.t(), [{:allow_parent_dir_path, boolean()}]) ::
           {:ok, String.t()} | {:error, term()}
-  def export(%__MODULE__{} = file, path, optional_args \\ []) do
+  def export(%__MODULE__{} = file, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       file.query_builder
       |> QB.select("export",
@@ -99,6 +112,33 @@ defmodule Dagger.File do
       )
 
     Client.execute(file.client, query_builder)
+  end
+
+  @doc """
+  Extracts this archive file into a directory.
+
+  The format is detected from the file's contents: zip, or tar, either uncompressed or compressed with gzip, bzip2, xz or zstd.
+
+  An entry whose path would leave the directory is an error.
+  """
+  @spec extract(t(), [
+          {:strip_components, integer()},
+          {:include, [String.t()]},
+          {:exclude, [String.t()]}
+        ]) :: Dagger.Directory.t()
+  def extract(%__MODULE__{} = file, optional_args \\ []) do
+    query_builder =
+      file.query_builder
+      |> QB.select("extract",
+        stripComponents: optional_args[:strip_components],
+        include: optional_args[:include],
+        exclude: optional_args[:exclude]
+      )
+
+    %Dagger.Directory{
+      query_builder: query_builder,
+      client: file.client
+    }
   end
 
   @doc """
@@ -129,18 +169,18 @@ defmodule Dagger.File do
   Uses Rust regex syntax; escape literal ., [, ], {, }, | with backslashes.
   """
   @spec search(t(), String.t(), [
-          {:literal, boolean() | nil},
-          {:multiline, boolean() | nil},
-          {:dotall, boolean() | nil},
-          {:insensitive, boolean() | nil},
-          {:skip_ignored, boolean() | nil},
-          {:skip_hidden, boolean() | nil},
-          {:files_only, boolean() | nil},
-          {:limit, integer() | nil},
+          {:literal, boolean()},
+          {:multiline, boolean()},
+          {:dotall, boolean()},
+          {:insensitive, boolean()},
+          {:skip_ignored, boolean()},
+          {:skip_hidden, boolean()},
+          {:files_only, boolean()},
+          {:limit, integer()},
           {:paths, [String.t()]},
           {:globs, [String.t()]}
         ]) :: {:ok, [Dagger.SearchResult.t()]} | {:error, term()}
-  def search(%__MODULE__{} = file, pattern, optional_args \\ []) do
+  def search(%__MODULE__{} = file, pattern, optional_args \\ []) when is_binary(pattern) do
     query_builder =
       file.query_builder
       |> QB.select("search",
@@ -200,10 +240,10 @@ defmodule Dagger.File do
   @doc """
   Force evaluation in the engine.
   """
-  @spec sync(t()) :: {:ok, Dagger.File.t()} | {:error, term()}
-  def sync(%__MODULE__{} = file) do
+  @spec sync(t(), [{:key_by_content, boolean()}]) :: {:ok, Dagger.File.t()} | {:error, term()}
+  def sync(%__MODULE__{} = file, optional_args \\ []) do
     query_builder =
-      file.query_builder |> QB.select("sync")
+      file.query_builder |> QB.select("sync", keyByContent: optional_args[:key_by_content])
 
     with {:ok, id} <- Client.execute(file.client, query_builder) do
       {:ok,
@@ -221,7 +261,7 @@ defmodule Dagger.File do
   Retrieves this file with its name set to the given name.
   """
   @spec with_name(t(), String.t()) :: Dagger.File.t()
-  def with_name(%__MODULE__{} = file, name) do
+  def with_name(%__MODULE__{} = file, name) when is_binary(name) do
     query_builder =
       file.query_builder |> QB.select("withName", name: name)
 
@@ -242,11 +282,10 @@ defmodule Dagger.File do
 
   If there are no matches for the pattern, this will error.
   """
-  @spec with_replaced(t(), String.t(), String.t(), [
-          {:all, boolean() | nil},
-          {:first_from, integer() | nil}
-        ]) :: Dagger.File.t()
-  def with_replaced(%__MODULE__{} = file, search, replacement, optional_args \\ []) do
+  @spec with_replaced(t(), String.t(), String.t(), [{:all, boolean()}, {:first_from, integer()}]) ::
+          Dagger.File.t()
+  def with_replaced(%__MODULE__{} = file, search, replacement, optional_args \\ [])
+      when is_binary(search) and is_binary(replacement) do
     query_builder =
       file.query_builder
       |> QB.select("withReplaced",
@@ -266,7 +305,7 @@ defmodule Dagger.File do
   Retrieves this file with its created/modified timestamps set to the given time.
   """
   @spec with_timestamps(t(), integer()) :: Dagger.File.t()
-  def with_timestamps(%__MODULE__{} = file, timestamp) do
+  def with_timestamps(%__MODULE__{} = file, timestamp) when is_integer(timestamp) do
     query_builder =
       file.query_builder |> QB.select("withTimestamps", timestamp: timestamp)
 

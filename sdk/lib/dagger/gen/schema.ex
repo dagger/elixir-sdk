@@ -10,10 +10,9 @@ defmodule Dagger.Schema do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Serialize the schema back to introspection JSON.
@@ -41,7 +40,8 @@ defmodule Dagger.Schema do
   Merge a module's introspection-shaped type definitions into the schema, returning the combined schema.
   """
   @spec merge(t(), Dagger.JSON.t(), String.t()) :: Dagger.Schema.t()
-  def merge(%__MODULE__{} = schema, module_types, module_name) do
+  def merge(%__MODULE__{} = schema, module_types, module_name)
+      when is_binary(module_types) and is_binary(module_name) do
     query_builder =
       schema.query_builder
       |> QB.select("merge", moduleTypes: module_types, moduleName: module_name)

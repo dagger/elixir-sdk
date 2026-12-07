@@ -13,7 +13,7 @@ defmodule Dagger.Container do
   @derive Dagger.Sync
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Turn the container into a Service.
@@ -22,11 +22,13 @@ defmodule Dagger.Container do
   """
   @spec as_service(t(), [
           {:args, [String.t()]},
-          {:use_entrypoint, boolean() | nil},
-          {:experimental_privileged_nesting, boolean() | nil},
-          {:insecure_root_capabilities, boolean() | nil},
-          {:expand, boolean() | nil},
-          {:no_init, boolean() | nil}
+          {:use_entrypoint, boolean()},
+          {:disable_dagger_in_dagger, boolean()},
+          {:experimental_privileged_nesting, boolean()},
+          {:dagger_in_dagger_new_session, boolean()},
+          {:insecure_root_capabilities, boolean()},
+          {:expand, boolean()},
+          {:no_init, boolean()}
         ]) :: Dagger.Service.t()
   def as_service(%__MODULE__{} = container, optional_args \\ []) do
     query_builder =
@@ -34,7 +36,9 @@ defmodule Dagger.Container do
       |> QB.select("asService",
         args: optional_args[:args],
         useEntrypoint: optional_args[:use_entrypoint],
+        disableDaggerInDagger: optional_args[:disable_dagger_in_dagger],
         experimentalPrivilegedNesting: optional_args[:experimental_privileged_nesting],
+        daggerInDaggerNewSession: optional_args[:dagger_in_dagger_new_session],
         insecureRootCapabilities: optional_args[:insecure_root_capabilities],
         expand: optional_args[:expand],
         noInit: optional_args[:no_init]
@@ -51,8 +55,9 @@ defmodule Dagger.Container do
   """
   @spec as_tarball(t(), [
           {:platform_variants, [Dagger.Container.t()]},
-          {:forced_compression, Dagger.ImageLayerCompression.t() | nil},
-          {:media_types, Dagger.ImageMediaTypes.t() | nil}
+          {:forced_compression, Dagger.ImageLayerCompression.t()},
+          {:media_types, Dagger.ImageMediaTypes.t()},
+          {:source_date_epoch, integer()}
         ]) :: Dagger.File.t()
   def as_tarball(%__MODULE__{} = container, optional_args \\ []) do
     query_builder =
@@ -64,7 +69,8 @@ defmodule Dagger.Container do
             else: nil
           ),
         forcedCompression: optional_args[:forced_compression],
-        mediaTypes: optional_args[:media_types]
+        mediaTypes: optional_args[:media_types],
+        sourceDateEpoch: optional_args[:source_date_epoch]
       )
 
     %Dagger.File{
@@ -102,11 +108,16 @@ defmodule Dagger.Container do
 
   Mounts are included.
   """
-  @spec directory(t(), String.t(), [{:expand, boolean() | nil}]) :: Dagger.Directory.t()
-  def directory(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec directory(t(), String.t(), [{:expand, boolean()}, {:resolve_broken_symlinks, boolean()}]) ::
+          Dagger.Directory.t()
+  def directory(%__MODULE__{} = container, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       container.query_builder
-      |> QB.select("directory", path: path, expand: optional_args[:expand])
+      |> QB.select("directory",
+        path: path,
+        expand: optional_args[:expand],
+        resolveBrokenSymlinks: optional_args[:resolve_broken_symlinks]
+      )
 
     %Dagger.Directory{
       query_builder: query_builder,
@@ -143,7 +154,7 @@ defmodule Dagger.Container do
   Retrieves the value of the specified persistent environment variable.
   """
   @spec env_variable(t(), String.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  def env_variable(%__MODULE__{} = container, name) do
+  def env_variable(%__MODULE__{} = container, name) when is_binary(name) do
     query_builder =
       container.query_builder |> QB.select("envVariable", name: name)
 
@@ -176,11 +187,11 @@ defmodule Dagger.Container do
   check if a file or directory exists
   """
   @spec exists(t(), String.t(), [
-          {:expected_type, Dagger.ExistsType.t() | nil},
-          {:do_not_follow_symlinks, boolean() | nil},
-          {:expand, boolean() | nil}
+          {:expected_type, Dagger.ExistsType.t()},
+          {:do_not_follow_symlinks, boolean()},
+          {:expand, boolean()}
         ]) :: {:ok, boolean()} | {:error, term()}
-  def exists(%__MODULE__{} = container, path, optional_args \\ []) do
+  def exists(%__MODULE__{} = container, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("exists",
@@ -206,9 +217,10 @@ defmodule Dagger.Container do
     Client.execute(container.client, query_builder)
   end
 
+  @deprecated """
+  Use "withGpu" instead.
+  """
   @doc """
-  EXPERIMENTAL API! Subject to change/removal at any time.
-
   Configures all available GPUs on the host to be accessible to this container.
 
   This currently works for Nvidia devices only.
@@ -216,7 +228,7 @@ defmodule Dagger.Container do
   @spec experimental_with_all_gpus(t()) :: Dagger.Container.t()
   def experimental_with_all_gpus(%__MODULE__{} = container) do
     query_builder =
-      container.query_builder |> QB.select("experimentalWithAllGPUs")
+      container.query_builder |> QB.select("experimentalWithAllGpus")
 
     %Dagger.Container{
       query_builder: query_builder,
@@ -224,17 +236,18 @@ defmodule Dagger.Container do
     }
   end
 
+  @deprecated """
+  Use "withGpu" instead, which exposes all GPUs available on the host.
+  """
   @doc """
-  EXPERIMENTAL API! Subject to change/removal at any time.
-
   Configures the provided list of devices to be accessible to this container.
 
   This currently works for Nvidia devices only.
   """
   @spec experimental_with_gpu(t(), [String.t()]) :: Dagger.Container.t()
-  def experimental_with_gpu(%__MODULE__{} = container, devices) do
+  def experimental_with_gpu(%__MODULE__{} = container, devices) when is_list(devices) do
     query_builder =
-      container.query_builder |> QB.select("experimentalWithGPU", devices: devices)
+      container.query_builder |> QB.select("experimentalWithGpu", devices: devices)
 
     %Dagger.Container{
       query_builder: query_builder,
@@ -249,11 +262,12 @@ defmodule Dagger.Container do
   """
   @spec export(t(), String.t(), [
           {:platform_variants, [Dagger.Container.t()]},
-          {:forced_compression, Dagger.ImageLayerCompression.t() | nil},
-          {:media_types, Dagger.ImageMediaTypes.t() | nil},
-          {:expand, boolean() | nil}
+          {:forced_compression, Dagger.ImageLayerCompression.t()},
+          {:media_types, Dagger.ImageMediaTypes.t()},
+          {:expand, boolean()},
+          {:source_date_epoch, integer()}
         ]) :: {:ok, String.t()} | {:error, term()}
-  def export(%__MODULE__{} = container, path, optional_args \\ []) do
+  def export(%__MODULE__{} = container, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("export",
@@ -265,7 +279,8 @@ defmodule Dagger.Container do
           ),
         forcedCompression: optional_args[:forced_compression],
         mediaTypes: optional_args[:media_types],
-        expand: optional_args[:expand]
+        expand: optional_args[:expand],
+        sourceDateEpoch: optional_args[:source_date_epoch]
       )
 
     Client.execute(container.client, query_builder)
@@ -276,10 +291,11 @@ defmodule Dagger.Container do
   """
   @spec export_image(t(), String.t(), [
           {:platform_variants, [Dagger.Container.t()]},
-          {:forced_compression, Dagger.ImageLayerCompression.t() | nil},
-          {:media_types, Dagger.ImageMediaTypes.t() | nil}
+          {:forced_compression, Dagger.ImageLayerCompression.t()},
+          {:media_types, Dagger.ImageMediaTypes.t()},
+          {:source_date_epoch, integer()}
         ]) :: :ok | {:error, term()}
-  def export_image(%__MODULE__{} = container, name, optional_args \\ []) do
+  def export_image(%__MODULE__{} = container, name, optional_args \\ []) when is_binary(name) do
     query_builder =
       container.query_builder
       |> QB.select("exportImage",
@@ -290,7 +306,8 @@ defmodule Dagger.Container do
             else: nil
           ),
         forcedCompression: optional_args[:forced_compression],
-        mediaTypes: optional_args[:media_types]
+        mediaTypes: optional_args[:media_types],
+        sourceDateEpoch: optional_args[:source_date_epoch]
       )
 
     case Client.execute(container.client, query_builder) do
@@ -328,8 +345,8 @@ defmodule Dagger.Container do
 
   Mounts are included.
   """
-  @spec file(t(), String.t(), [{:expand, boolean() | nil}]) :: Dagger.File.t()
-  def file(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec file(t(), String.t(), [{:expand, boolean()}]) :: Dagger.File.t()
+  def file(%__MODULE__{} = container, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       container.query_builder |> QB.select("file", path: path, expand: optional_args[:expand])
 
@@ -343,22 +360,26 @@ defmodule Dagger.Container do
   Download a container image, and apply it to the container state. All previous state will be lost.
   """
   @spec from(t(), String.t(), [
-          {:registry_service, Dagger.Service.t() | nil},
-          {:protocol, Dagger.RegistryProtocol.t() | nil},
-          {:insecure_skip_tls_verify, boolean() | nil}
+          {:version, String.t()},
+          {:registry_service, Dagger.Service.t()},
+          {:protocol, Dagger.RegistryProtocol.t()},
+          {:insecure_skip_tls_verify, boolean()},
+          {:no_lock, boolean()}
         ]) :: Dagger.Container.t()
-  def from(%__MODULE__{} = container, address, optional_args \\ []) do
+  def from(%__MODULE__{} = container, address, optional_args \\ []) when is_binary(address) do
     query_builder =
       container.query_builder
       |> QB.select("from",
         address: address,
+        version: optional_args[:version],
         registryService:
           if(optional_args[:registry_service],
             do: Dagger.ID.id!(optional_args[:registry_service]),
             else: nil
           ),
         protocol: optional_args[:protocol],
-        insecureSkipTLSVerify: optional_args[:insecure_skip_tls_verify]
+        insecureSkipTlsVerify: optional_args[:insecure_skip_tls_verify],
+        noLock: optional_args[:no_lock]
       )
 
     %Dagger.Container{
@@ -379,7 +400,11 @@ defmodule Dagger.Container do
   end
 
   @doc """
-  The unique image reference which can only be retrieved immediately after the 'Container.From' call.
+  The reference of the image this container was created from, pinned by digest (e.g., "docker.io/library/alpine:3.20@sha256:..."). Can only be retrieved immediately after the 'Container.From' call.
+
+  References that resolve to the same image share one cached result, so the repository and tag may be those of any such reference. The digest always identifies this image.
+
+  After 'Container.import' with a tag, it returns that tag instead, without a digest.
   """
   @spec image_ref(t()) :: {:ok, String.t()} | {:error, term()}
   def image_ref(%__MODULE__{} = container) do
@@ -392,8 +417,8 @@ defmodule Dagger.Container do
   @doc """
   Reads the container from an OCI tarball.
   """
-  @spec import(t(), Dagger.File.t(), [{:tag, String.t() | nil}]) :: Dagger.Container.t()
-  def import(%__MODULE__{} = container, source, optional_args \\ []) do
+  @spec import(t(), Dagger.File.t(), [{:tag, String.t()}]) :: Dagger.Container.t()
+  def import(%__MODULE__{} = container, %Dagger.File{} = source, optional_args \\ []) do
     query_builder =
       container.query_builder
       |> QB.select("import", source: Dagger.ID.id!(source), tag: optional_args[:tag])
@@ -408,7 +433,7 @@ defmodule Dagger.Container do
   Retrieves the value of the specified label.
   """
   @spec label(t(), String.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  def label(%__MODULE__{} = container, name) do
+  def label(%__MODULE__{} = container, name) when is_binary(name) do
     query_builder =
       container.query_builder |> QB.select("label", name: name)
 
@@ -441,10 +466,10 @@ defmodule Dagger.Container do
   Returns the image layer or configuration blob with the given digest as a File.
   """
   @spec layer(t(), String.t(), [
-          {:forced_compression, Dagger.ImageLayerCompression.t() | nil},
-          {:media_types, Dagger.ImageMediaTypes.t() | nil}
+          {:forced_compression, Dagger.ImageLayerCompression.t()},
+          {:media_types, Dagger.ImageMediaTypes.t()}
         ]) :: Dagger.File.t()
-  def layer(%__MODULE__{} = container, id, optional_args \\ []) do
+  def layer(%__MODULE__{} = container, id, optional_args \\ []) when is_binary(id) do
     query_builder =
       container.query_builder
       |> QB.select("layer",
@@ -463,8 +488,8 @@ defmodule Dagger.Container do
   Computes and returns the manifest for this container as a File.
   """
   @spec manifest(t(), [
-          {:forced_compression, Dagger.ImageLayerCompression.t() | nil},
-          {:media_types, Dagger.ImageMediaTypes.t() | nil}
+          {:forced_compression, Dagger.ImageLayerCompression.t()},
+          {:media_types, Dagger.ImageMediaTypes.t()}
         ]) :: Dagger.File.t()
   def manifest(%__MODULE__{} = container, optional_args \\ []) do
     query_builder =
@@ -509,13 +534,14 @@ defmodule Dagger.Container do
   """
   @spec publish(t(), String.t(), [
           {:platform_variants, [Dagger.Container.t()]},
-          {:forced_compression, Dagger.ImageLayerCompression.t() | nil},
-          {:media_types, Dagger.ImageMediaTypes.t() | nil},
-          {:registry_service, Dagger.Service.t() | nil},
-          {:protocol, Dagger.RegistryProtocol.t() | nil},
-          {:insecure_skip_tls_verify, boolean() | nil}
+          {:forced_compression, Dagger.ImageLayerCompression.t()},
+          {:media_types, Dagger.ImageMediaTypes.t()},
+          {:registry_service, Dagger.Service.t()},
+          {:protocol, Dagger.RegistryProtocol.t()},
+          {:insecure_skip_tls_verify, boolean()},
+          {:source_date_epoch, integer()}
         ]) :: {:ok, String.t()} | {:error, term()}
-  def publish(%__MODULE__{} = container, address, optional_args \\ []) do
+  def publish(%__MODULE__{} = container, address, optional_args \\ []) when is_binary(address) do
     query_builder =
       container.query_builder
       |> QB.select("publish",
@@ -533,7 +559,8 @@ defmodule Dagger.Container do
             else: nil
           ),
         protocol: optional_args[:protocol],
-        insecureSkipTLSVerify: optional_args[:insecure_skip_tls_verify]
+        insecureSkipTlsVerify: optional_args[:insecure_skip_tls_verify],
+        sourceDateEpoch: optional_args[:source_date_epoch]
       )
 
     Client.execute(container.client, query_builder)
@@ -554,11 +581,24 @@ defmodule Dagger.Container do
   end
 
   @doc """
+  Return the configured shell command. Defaults to ["sh"].
+  """
+  @spec shell(t(), [{:batch, boolean()}]) :: Dagger.Command.t()
+  def shell(%__MODULE__{} = container, optional_args \\ []) do
+    query_builder =
+      container.query_builder |> QB.select("shell", batch: optional_args[:batch])
+
+    %Dagger.Command{
+      query_builder: query_builder,
+      client: container.client
+    }
+  end
+
+  @doc """
   Return file status
   """
-  @spec stat(t(), String.t(), [{:do_not_follow_symlinks, boolean() | nil}]) ::
-          Dagger.Stat.t() | nil
-  def stat(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec stat(t(), String.t(), [{:do_not_follow_symlinks, boolean()}]) :: Dagger.Stat.t() | nil
+  def stat(%__MODULE__{} = container, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("stat",
@@ -625,14 +665,16 @@ defmodule Dagger.Container do
   """
   @spec terminal(t(), [
           {:cmd, [String.t()]},
-          {:experimental_privileged_nesting, boolean() | nil},
-          {:insecure_root_capabilities, boolean() | nil}
+          {:disable_dagger_in_dagger, boolean()},
+          {:experimental_privileged_nesting, boolean()},
+          {:insecure_root_capabilities, boolean()}
         ]) :: Dagger.Container.t()
   def terminal(%__MODULE__{} = container, optional_args \\ []) do
     query_builder =
       container.query_builder
       |> QB.select("terminal",
         cmd: optional_args[:cmd],
+        disableDaggerInDagger: optional_args[:disable_dagger_in_dagger],
         experimentalPrivilegedNesting: optional_args[:experimental_privileged_nesting],
         insecureRootCapabilities: optional_args[:insecure_root_capabilities]
       )
@@ -649,14 +691,16 @@ defmodule Dagger.Container do
   Be sure to set any exposed ports before calling this api.
   """
   @spec up(t(), [
-          {:random, boolean() | nil},
+          {:random, boolean()},
           {:ports, [Dagger.PortForward.t()]},
           {:args, [String.t()]},
-          {:use_entrypoint, boolean() | nil},
-          {:experimental_privileged_nesting, boolean() | nil},
-          {:insecure_root_capabilities, boolean() | nil},
-          {:expand, boolean() | nil},
-          {:no_init, boolean() | nil}
+          {:use_entrypoint, boolean()},
+          {:disable_dagger_in_dagger, boolean()},
+          {:experimental_privileged_nesting, boolean()},
+          {:dagger_in_dagger_new_session, boolean()},
+          {:insecure_root_capabilities, boolean()},
+          {:expand, boolean()},
+          {:no_init, boolean()}
         ]) :: :ok | {:error, term()}
   def up(%__MODULE__{} = container, optional_args \\ []) do
     query_builder =
@@ -666,7 +710,9 @@ defmodule Dagger.Container do
         ports: optional_args[:ports],
         args: optional_args[:args],
         useEntrypoint: optional_args[:use_entrypoint],
+        disableDaggerInDagger: optional_args[:disable_dagger_in_dagger],
         experimentalPrivilegedNesting: optional_args[:experimental_privileged_nesting],
+        daggerInDaggerNewSession: optional_args[:dagger_in_dagger_new_session],
         insecureRootCapabilities: optional_args[:insecure_root_capabilities],
         expand: optional_args[:expand],
         noInit: optional_args[:no_init]
@@ -693,7 +739,8 @@ defmodule Dagger.Container do
   Retrieves this container plus the given OCI annotation.
   """
   @spec with_annotation(t(), String.t(), String.t()) :: Dagger.Container.t()
-  def with_annotation(%__MODULE__{} = container, name, value) do
+  def with_annotation(%__MODULE__{} = container, name, value)
+      when is_binary(name) and is_binary(value) do
     query_builder =
       container.query_builder |> QB.select("withAnnotation", name: name, value: value)
 
@@ -707,7 +754,7 @@ defmodule Dagger.Container do
   Configures default arguments for future commands. Like CMD in Dockerfile.
   """
   @spec with_default_args(t(), [String.t()]) :: Dagger.Container.t()
-  def with_default_args(%__MODULE__{} = container, args) do
+  def with_default_args(%__MODULE__{} = container, args) when is_list(args) do
     query_builder =
       container.query_builder |> QB.select("withDefaultArgs", args: args)
 
@@ -717,18 +764,24 @@ defmodule Dagger.Container do
     }
   end
 
+  @deprecated """
+  Use withShell.
+  """
   @doc """
   Set the default command to invoke for the container's terminal API.
   """
   @spec with_default_terminal_cmd(t(), [String.t()], [
-          {:experimental_privileged_nesting, boolean() | nil},
-          {:insecure_root_capabilities, boolean() | nil}
+          {:disable_dagger_in_dagger, boolean()},
+          {:experimental_privileged_nesting, boolean()},
+          {:insecure_root_capabilities, boolean()}
         ]) :: Dagger.Container.t()
-  def with_default_terminal_cmd(%__MODULE__{} = container, args, optional_args \\ []) do
+  def with_default_terminal_cmd(%__MODULE__{} = container, args, optional_args \\ [])
+      when is_list(args) do
     query_builder =
       container.query_builder
       |> QB.select("withDefaultTerminalCmd",
         args: args,
+        disableDaggerInDagger: optional_args[:disable_dagger_in_dagger],
         experimentalPrivilegedNesting: optional_args[:experimental_privileged_nesting],
         insecureRootCapabilities: optional_args[:insecure_root_capabilities]
       )
@@ -745,13 +798,19 @@ defmodule Dagger.Container do
   @spec with_directory(t(), String.t(), Dagger.Directory.t(), [
           {:exclude, [String.t()]},
           {:include, [String.t()]},
-          {:gitignore, boolean() | nil},
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:expand, boolean() | nil},
-          {:permissions, integer() | nil}
+          {:gitignore, boolean()},
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:expand, boolean()},
+          {:permissions, integer()}
         ]) :: Dagger.Container.t()
-  def with_directory(%__MODULE__{} = container, path, source, optional_args \\ []) do
+  def with_directory(
+        %__MODULE__{} = container,
+        path,
+        %Dagger.Directory{} = source,
+        optional_args \\ []
+      )
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withDirectory",
@@ -776,14 +835,15 @@ defmodule Dagger.Container do
   Retrieves this container with the specificed docker healtcheck command set.
   """
   @spec with_docker_healthcheck(t(), [String.t()], [
-          {:shell, boolean() | nil},
-          {:interval, String.t() | nil},
-          {:timeout, String.t() | nil},
-          {:start_period, String.t() | nil},
-          {:start_interval, String.t() | nil},
-          {:retries, integer() | nil}
+          {:shell, boolean()},
+          {:interval, String.t()},
+          {:timeout, String.t()},
+          {:start_period, String.t()},
+          {:start_interval, String.t()},
+          {:retries, integer()}
         ]) :: Dagger.Container.t()
-  def with_docker_healthcheck(%__MODULE__{} = container, args, optional_args \\ []) do
+  def with_docker_healthcheck(%__MODULE__{} = container, args, optional_args \\ [])
+      when is_list(args) do
     query_builder =
       container.query_builder
       |> QB.select("withDockerHealthcheck",
@@ -805,9 +865,9 @@ defmodule Dagger.Container do
   @doc """
   Set an OCI-style entrypoint. It will be included in the container's OCI configuration. Note, withExec ignores the entrypoint by default.
   """
-  @spec with_entrypoint(t(), [String.t()], [{:keep_default_args, boolean() | nil}]) ::
+  @spec with_entrypoint(t(), [String.t()], [{:keep_default_args, boolean()}]) ::
           Dagger.Container.t()
-  def with_entrypoint(%__MODULE__{} = container, args, optional_args \\ []) do
+  def with_entrypoint(%__MODULE__{} = container, args, optional_args \\ []) when is_list(args) do
     query_builder =
       container.query_builder
       |> QB.select("withEntrypoint",
@@ -825,7 +885,7 @@ defmodule Dagger.Container do
   Export environment variables from an env-file to the container.
   """
   @spec with_env_file_variables(t(), Dagger.EnvFile.t()) :: Dagger.Container.t()
-  def with_env_file_variables(%__MODULE__{} = container, source) do
+  def with_env_file_variables(%__MODULE__{} = container, %Dagger.EnvFile{} = source) do
     query_builder =
       container.query_builder |> QB.select("withEnvFileVariables", source: Dagger.ID.id!(source))
 
@@ -838,9 +898,10 @@ defmodule Dagger.Container do
   @doc """
   Set a new environment variable in the container.
   """
-  @spec with_env_variable(t(), String.t(), String.t(), [{:expand, boolean() | nil}]) ::
+  @spec with_env_variable(t(), String.t(), String.t(), [{:expand, boolean()}]) ::
           Dagger.Container.t()
-  def with_env_variable(%__MODULE__{} = container, name, value, optional_args \\ []) do
+  def with_env_variable(%__MODULE__{} = container, name, value, optional_args \\ [])
+      when is_binary(name) and is_binary(value) do
     query_builder =
       container.query_builder
       |> QB.select("withEnvVariable", name: name, value: value, expand: optional_args[:expand])
@@ -855,7 +916,7 @@ defmodule Dagger.Container do
   Raise an error.
   """
   @spec with_error(t(), String.t()) :: Dagger.Container.t()
-  def with_error(%__MODULE__{} = container, err) do
+  def with_error(%__MODULE__{} = container, err) when is_binary(err) do
     query_builder =
       container.query_builder |> QB.select("withError", err: err)
 
@@ -869,18 +930,21 @@ defmodule Dagger.Container do
   Execute a command in the container, and return a new snapshot of the container state after execution.
   """
   @spec with_exec(t(), [String.t()], [
-          {:use_entrypoint, boolean() | nil},
-          {:stdin, String.t() | nil},
-          {:redirect_stdin, String.t() | nil},
-          {:redirect_stdout, String.t() | nil},
-          {:redirect_stderr, String.t() | nil},
-          {:expect, Dagger.ReturnType.t() | nil},
-          {:experimental_privileged_nesting, boolean() | nil},
-          {:insecure_root_capabilities, boolean() | nil},
-          {:expand, boolean() | nil},
-          {:no_init, boolean() | nil}
+          {:use_entrypoint, boolean()},
+          {:stdin, String.t()},
+          {:redirect_stdin, String.t()},
+          {:redirect_stdout, String.t()},
+          {:redirect_stderr, String.t()},
+          {:expect, Dagger.ReturnType.t()},
+          {:disable_dagger_in_dagger, boolean()},
+          {:experimental_privileged_nesting, boolean()},
+          {:dagger_in_dagger_new_session, boolean()},
+          {:insecure_root_capabilities, boolean()},
+          {:expand, boolean()},
+          {:no_init, boolean()},
+          {:transparent_huge_pages, boolean()}
         ]) :: Dagger.Container.t()
-  def with_exec(%__MODULE__{} = container, args, optional_args \\ []) do
+  def with_exec(%__MODULE__{} = container, args, optional_args \\ []) when is_list(args) do
     query_builder =
       container.query_builder
       |> QB.select("withExec",
@@ -891,10 +955,13 @@ defmodule Dagger.Container do
         redirectStdout: optional_args[:redirect_stdout],
         redirectStderr: optional_args[:redirect_stderr],
         expect: optional_args[:expect],
+        disableDaggerInDagger: optional_args[:disable_dagger_in_dagger],
         experimentalPrivilegedNesting: optional_args[:experimental_privileged_nesting],
+        daggerInDaggerNewSession: optional_args[:dagger_in_dagger_new_session],
         insecureRootCapabilities: optional_args[:insecure_root_capabilities],
         expand: optional_args[:expand],
-        noInit: optional_args[:no_init]
+        noInit: optional_args[:no_init],
+        transparentHugePages: optional_args[:transparent_huge_pages]
       )
 
     %Dagger.Container{
@@ -913,11 +980,12 @@ defmodule Dagger.Container do
   - For setting the EXPOSE OCI field when publishing the container
   """
   @spec with_exposed_port(t(), integer(), [
-          {:protocol, Dagger.NetworkProtocol.t() | nil},
-          {:description, String.t() | nil},
-          {:experimental_skip_healthcheck, boolean() | nil}
+          {:protocol, Dagger.NetworkProtocol.t()},
+          {:description, String.t()},
+          {:experimental_skip_healthcheck, boolean()}
         ]) :: Dagger.Container.t()
-  def with_exposed_port(%__MODULE__{} = container, port, optional_args \\ []) do
+  def with_exposed_port(%__MODULE__{} = container, port, optional_args \\ [])
+      when is_integer(port) do
     query_builder =
       container.query_builder
       |> QB.select("withExposedPort",
@@ -937,12 +1005,13 @@ defmodule Dagger.Container do
   Return a container snapshot with a file added
   """
   @spec with_file(t(), String.t(), Dagger.File.t(), [
-          {:permissions, integer() | nil},
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:expand, boolean() | nil}
+          {:permissions, integer()},
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:expand, boolean()}
         ]) :: Dagger.Container.t()
-  def with_file(%__MODULE__{} = container, path, source, optional_args \\ []) do
+  def with_file(%__MODULE__{} = container, path, %Dagger.File{} = source, optional_args \\ [])
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withFile",
@@ -963,18 +1032,19 @@ defmodule Dagger.Container do
   @doc """
   Retrieves this container plus the contents of the given files copied to the given path.
   """
-  @spec with_files(t(), String.t(), [String.t()], [
-          {:permissions, integer() | nil},
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:expand, boolean() | nil}
+  @spec with_files(t(), String.t(), [Dagger.File.t()], [
+          {:permissions, integer()},
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:expand, boolean()}
         ]) :: Dagger.Container.t()
-  def with_files(%__MODULE__{} = container, path, sources, optional_args \\ []) do
+  def with_files(%__MODULE__{} = container, path, sources, optional_args \\ [])
+      when is_binary(path) and is_list(sources) do
     query_builder =
       container.query_builder
       |> QB.select("withFiles",
         path: path,
-        sources: sources,
+        sources: Enum.map(sources, &Dagger.ID.id!/1),
         permissions: optional_args[:permissions],
         owner: optional_args[:owner],
         inheritOwner: optional_args[:inherit_owner],
@@ -988,10 +1058,27 @@ defmodule Dagger.Container do
   end
 
   @doc """
+  Configures all GPUs available on the host to be accessible to this container.
+
+  This currently works with NVIDIA devices only, and requires the engine to run with GPU support enabled.
+  """
+  @spec with_gpu(t()) :: Dagger.Container.t()
+  def with_gpu(%__MODULE__{} = container) do
+    query_builder =
+      container.query_builder |> QB.select("withGpu")
+
+    %Dagger.Container{
+      query_builder: query_builder,
+      client: container.client
+    }
+  end
+
+  @doc """
   Retrieves this container plus the given label.
   """
   @spec with_label(t(), String.t(), String.t()) :: Dagger.Container.t()
-  def with_label(%__MODULE__{} = container, name, value) do
+  def with_label(%__MODULE__{} = container, name, value)
+      when is_binary(name) and is_binary(value) do
     query_builder =
       container.query_builder |> QB.select("withLabel", name: name, value: value)
 
@@ -1005,13 +1092,19 @@ defmodule Dagger.Container do
   Retrieves this container plus a cache volume mounted at the given path.
   """
   @spec with_mounted_cache(t(), String.t(), Dagger.CacheVolume.t(), [
-          {:source, Dagger.Directory.t() | nil},
-          {:sharing, Dagger.CacheSharingMode.t() | nil},
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:expand, boolean() | nil}
+          {:source, Dagger.Directory.t()},
+          {:sharing, Dagger.CacheSharingMode.t()},
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:expand, boolean()}
         ]) :: Dagger.Container.t()
-  def with_mounted_cache(%__MODULE__{} = container, path, cache, optional_args \\ []) do
+  def with_mounted_cache(
+        %__MODULE__{} = container,
+        path,
+        %Dagger.CacheVolume{} = cache,
+        optional_args \\ []
+      )
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withMountedCache",
@@ -1034,12 +1127,18 @@ defmodule Dagger.Container do
   Retrieves this container plus a directory mounted at the given path.
   """
   @spec with_mounted_directory(t(), String.t(), Dagger.Directory.t(), [
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:read_only, boolean() | nil},
-          {:expand, boolean() | nil}
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:read_only, boolean()},
+          {:expand, boolean()}
         ]) :: Dagger.Container.t()
-  def with_mounted_directory(%__MODULE__{} = container, path, source, optional_args \\ []) do
+  def with_mounted_directory(
+        %__MODULE__{} = container,
+        path,
+        %Dagger.Directory{} = source,
+        optional_args \\ []
+      )
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withMountedDirectory",
@@ -1061,11 +1160,18 @@ defmodule Dagger.Container do
   Retrieves this container plus a file mounted at the given path.
   """
   @spec with_mounted_file(t(), String.t(), Dagger.File.t(), [
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:expand, boolean() | nil}
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:expand, boolean()},
+          {:read_only, boolean()}
         ]) :: Dagger.Container.t()
-  def with_mounted_file(%__MODULE__{} = container, path, source, optional_args \\ []) do
+  def with_mounted_file(
+        %__MODULE__{} = container,
+        path,
+        %Dagger.File{} = source,
+        optional_args \\ []
+      )
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withMountedFile",
@@ -1073,6 +1179,30 @@ defmodule Dagger.Container do
         source: Dagger.ID.id!(source),
         owner: optional_args[:owner],
         inheritOwner: optional_args[:inherit_owner],
+        expand: optional_args[:expand],
+        readOnly: optional_args[:read_only]
+      )
+
+    %Dagger.Container{
+      query_builder: query_builder,
+      client: container.client
+    }
+  end
+
+  @doc """
+  Retrieves this container plus the given files mounted read-only in a directory at the given path.
+
+  Each file appears under the base name of its path. The directory holds nothing else, and nothing can be written to it.
+  """
+  @spec with_mounted_files(t(), String.t(), [Dagger.File.t()], [{:expand, boolean()}]) ::
+          Dagger.Container.t()
+  def with_mounted_files(%__MODULE__{} = container, path, sources, optional_args \\ [])
+      when is_binary(path) and is_list(sources) do
+    query_builder =
+      container.query_builder
+      |> QB.select("withMountedFiles",
+        path: path,
+        sources: Enum.map(sources, &Dagger.ID.id!/1),
         expand: optional_args[:expand]
       )
 
@@ -1086,12 +1216,18 @@ defmodule Dagger.Container do
   Retrieves this container plus a secret mounted into a file at the given path.
   """
   @spec with_mounted_secret(t(), String.t(), Dagger.Secret.t(), [
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:mode, integer() | nil},
-          {:expand, boolean() | nil}
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:mode, integer()},
+          {:expand, boolean()}
         ]) :: Dagger.Container.t()
-  def with_mounted_secret(%__MODULE__{} = container, path, source, optional_args \\ []) do
+  def with_mounted_secret(
+        %__MODULE__{} = container,
+        path,
+        %Dagger.Secret{} = source,
+        optional_args \\ []
+      )
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withMountedSecret",
@@ -1112,15 +1248,20 @@ defmodule Dagger.Container do
   @doc """
   Retrieves this container plus a temporary directory mounted at the given path. Any writes will be ephemeral to a single withExec call; they will not be persisted to subsequent withExecs.
   """
-  @spec with_mounted_temp(t(), String.t(), [{:size, integer() | nil}, {:expand, boolean() | nil}]) ::
-          Dagger.Container.t()
-  def with_mounted_temp(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec with_mounted_temp(t(), String.t(), [
+          {:size, integer()},
+          {:expand, boolean()},
+          {:disk, boolean()}
+        ]) :: Dagger.Container.t()
+  def with_mounted_temp(%__MODULE__{} = container, path, optional_args \\ [])
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withMountedTemp",
         path: path,
         size: optional_args[:size],
-        expand: optional_args[:expand]
+        expand: optional_args[:expand],
+        disk: optional_args[:disk]
       )
 
     %Dagger.Container{
@@ -1133,10 +1274,16 @@ defmodule Dagger.Container do
   Retrieves this container plus a volume mounted at the given path.
   """
   @spec with_mounted_volume(t(), String.t(), Dagger.Volume.t(), [
-          {:read_only, boolean() | nil},
-          {:expand, boolean() | nil}
+          {:read_only, boolean()},
+          {:expand, boolean()}
         ]) :: Dagger.Container.t()
-  def with_mounted_volume(%__MODULE__{} = container, path, volume, optional_args \\ []) do
+  def with_mounted_volume(
+        %__MODULE__{} = container,
+        path,
+        %Dagger.Volume{} = volume,
+        optional_args \\ []
+      )
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withMountedVolume",
@@ -1156,12 +1303,13 @@ defmodule Dagger.Container do
   Return a new container snapshot, with a file added to its filesystem with text content
   """
   @spec with_new_file(t(), String.t(), String.t(), [
-          {:permissions, integer() | nil},
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:expand, boolean() | nil}
+          {:permissions, integer()},
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:expand, boolean()}
         ]) :: Dagger.Container.t()
-  def with_new_file(%__MODULE__{} = container, path, contents, optional_args \\ []) do
+  def with_new_file(%__MODULE__{} = container, path, contents, optional_args \\ [])
+      when is_binary(path) and is_binary(contents) do
     query_builder =
       container.query_builder
       |> QB.select("withNewFile",
@@ -1183,7 +1331,8 @@ defmodule Dagger.Container do
   Attach credentials for future publishing to a registry. Use in combination with publish
   """
   @spec with_registry_auth(t(), String.t(), String.t(), Dagger.Secret.t()) :: Dagger.Container.t()
-  def with_registry_auth(%__MODULE__{} = container, address, username, secret) do
+  def with_registry_auth(%__MODULE__{} = container, address, username, %Dagger.Secret{} = secret)
+      when is_binary(address) and is_binary(username) do
     query_builder =
       container.query_builder
       |> QB.select("withRegistryAuth",
@@ -1202,9 +1351,35 @@ defmodule Dagger.Container do
   Change the container's root filesystem. The previous root filesystem will be lost.
   """
   @spec with_rootfs(t(), Dagger.Directory.t()) :: Dagger.Container.t()
-  def with_rootfs(%__MODULE__{} = container, directory) do
+  def with_rootfs(%__MODULE__{} = container, %Dagger.Directory{} = directory) do
     query_builder =
       container.query_builder |> QB.select("withRootfs", directory: Dagger.ID.id!(directory))
+
+    %Dagger.Container{
+      query_builder: query_builder,
+      client: container.client
+    }
+  end
+
+  @doc """
+  Execute a script with the configured batch shell and return the modified container.
+  """
+  @spec with_run(t(), String.t(), [
+          {:shell, [String.t()]},
+          {:disable_dagger_in_dagger, boolean()},
+          {:experimental_privileged_nesting, boolean()},
+          {:insecure_root_capabilities, boolean()}
+        ]) :: Dagger.Container.t()
+  def with_run(%__MODULE__{} = container, command, optional_args \\ []) when is_binary(command) do
+    query_builder =
+      container.query_builder
+      |> QB.select("withRun",
+        command: command,
+        shell: optional_args[:shell],
+        disableDaggerInDagger: optional_args[:disable_dagger_in_dagger],
+        experimentalPrivilegedNesting: optional_args[:experimental_privileged_nesting],
+        insecureRootCapabilities: optional_args[:insecure_root_capabilities]
+      )
 
     %Dagger.Container{
       query_builder: query_builder,
@@ -1216,7 +1391,8 @@ defmodule Dagger.Container do
   Set a new environment variable, using a secret value
   """
   @spec with_secret_variable(t(), String.t(), Dagger.Secret.t()) :: Dagger.Container.t()
-  def with_secret_variable(%__MODULE__{} = container, name, secret) do
+  def with_secret_variable(%__MODULE__{} = container, name, %Dagger.Secret{} = secret)
+      when is_binary(name) do
     query_builder =
       container.query_builder
       |> QB.select("withSecretVariable", name: name, secret: Dagger.ID.id!(secret))
@@ -1237,7 +1413,8 @@ defmodule Dagger.Container do
   The service dependency will also convey to any files or directories produced by the container.
   """
   @spec with_service_binding(t(), String.t(), Dagger.Service.t()) :: Dagger.Container.t()
-  def with_service_binding(%__MODULE__{} = container, alias, service) do
+  def with_service_binding(%__MODULE__{} = container, alias, %Dagger.Service{} = service)
+      when is_binary(alias) do
     query_builder =
       container.query_builder
       |> QB.select("withServiceBinding", alias: alias, service: Dagger.ID.id!(service))
@@ -1249,11 +1426,38 @@ defmodule Dagger.Container do
   end
 
   @doc """
+  Set the shell used by terminal() and withRun().
+  """
+  @spec with_shell(t(), [String.t()], [
+          {:batch, [String.t()]},
+          {:disable_dagger_in_dagger, boolean()},
+          {:experimental_privileged_nesting, boolean()},
+          {:insecure_root_capabilities, boolean()}
+        ]) :: Dagger.Container.t()
+  def with_shell(%__MODULE__{} = container, interactive, optional_args \\ [])
+      when is_list(interactive) do
+    query_builder =
+      container.query_builder
+      |> QB.select("withShell",
+        interactive: interactive,
+        batch: optional_args[:batch],
+        disableDaggerInDagger: optional_args[:disable_dagger_in_dagger],
+        experimentalPrivilegedNesting: optional_args[:experimental_privileged_nesting],
+        insecureRootCapabilities: optional_args[:insecure_root_capabilities]
+      )
+
+    %Dagger.Container{
+      query_builder: query_builder,
+      client: container.client
+    }
+  end
+
+  @doc """
   Return a snapshot with a symlink
   """
-  @spec with_symlink(t(), String.t(), String.t(), [{:expand, boolean() | nil}]) ::
-          Dagger.Container.t()
-  def with_symlink(%__MODULE__{} = container, target, link_name, optional_args \\ []) do
+  @spec with_symlink(t(), String.t(), String.t(), [{:expand, boolean()}]) :: Dagger.Container.t()
+  def with_symlink(%__MODULE__{} = container, target, link_name, optional_args \\ [])
+      when is_binary(target) and is_binary(link_name) do
     query_builder =
       container.query_builder
       |> QB.select("withSymlink",
@@ -1272,11 +1476,17 @@ defmodule Dagger.Container do
   Retrieves this container plus a socket forwarded to the given Unix socket path.
   """
   @spec with_unix_socket(t(), String.t(), Dagger.Socket.t(), [
-          {:owner, String.t() | nil},
-          {:inherit_owner, boolean() | nil},
-          {:expand, boolean() | nil}
+          {:owner, String.t()},
+          {:inherit_owner, boolean()},
+          {:expand, boolean()}
         ]) :: Dagger.Container.t()
-  def with_unix_socket(%__MODULE__{} = container, path, source, optional_args \\ []) do
+  def with_unix_socket(
+        %__MODULE__{} = container,
+        path,
+        %Dagger.Socket{} = source,
+        optional_args \\ []
+      )
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withUnixSocket",
@@ -1297,7 +1507,7 @@ defmodule Dagger.Container do
   Retrieves this container with a different command user.
   """
   @spec with_user(t(), String.t()) :: Dagger.Container.t()
-  def with_user(%__MODULE__{} = container, name) do
+  def with_user(%__MODULE__{} = container, name) when is_binary(name) do
     query_builder =
       container.query_builder |> QB.select("withUser", name: name)
 
@@ -1313,7 +1523,8 @@ defmodule Dagger.Container do
   This is an expert-only escape hatch. If a volatile value affects observable exec results, stale cached results may be reused.
   """
   @spec with_volatile_variable(t(), String.t(), String.t()) :: Dagger.Container.t()
-  def with_volatile_variable(%__MODULE__{} = container, name, value) do
+  def with_volatile_variable(%__MODULE__{} = container, name, value)
+      when is_binary(name) and is_binary(value) do
     query_builder =
       container.query_builder |> QB.select("withVolatileVariable", name: name, value: value)
 
@@ -1326,8 +1537,8 @@ defmodule Dagger.Container do
   @doc """
   Change the container's working directory. Like WORKDIR in Dockerfile.
   """
-  @spec with_workdir(t(), String.t(), [{:expand, boolean() | nil}]) :: Dagger.Container.t()
-  def with_workdir(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec with_workdir(t(), String.t(), [{:expand, boolean()}]) :: Dagger.Container.t()
+  def with_workdir(%__MODULE__{} = container, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withWorkdir", path: path, expand: optional_args[:expand])
@@ -1342,7 +1553,7 @@ defmodule Dagger.Container do
   Retrieves this container minus the given OCI annotation.
   """
   @spec without_annotation(t(), String.t()) :: Dagger.Container.t()
-  def without_annotation(%__MODULE__{} = container, name) do
+  def without_annotation(%__MODULE__{} = container, name) when is_binary(name) do
     query_builder =
       container.query_builder |> QB.select("withoutAnnotation", name: name)
 
@@ -1369,8 +1580,9 @@ defmodule Dagger.Container do
   @doc """
   Return a new container snapshot, with a directory removed from its filesystem
   """
-  @spec without_directory(t(), String.t(), [{:expand, boolean() | nil}]) :: Dagger.Container.t()
-  def without_directory(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec without_directory(t(), String.t(), [{:expand, boolean()}]) :: Dagger.Container.t()
+  def without_directory(%__MODULE__{} = container, path, optional_args \\ [])
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withoutDirectory", path: path, expand: optional_args[:expand])
@@ -1398,7 +1610,7 @@ defmodule Dagger.Container do
   @doc """
   Reset the container's OCI entrypoint.
   """
-  @spec without_entrypoint(t(), [{:keep_default_args, boolean() | nil}]) :: Dagger.Container.t()
+  @spec without_entrypoint(t(), [{:keep_default_args, boolean()}]) :: Dagger.Container.t()
   def without_entrypoint(%__MODULE__{} = container, optional_args \\ []) do
     query_builder =
       container.query_builder
@@ -1414,7 +1626,7 @@ defmodule Dagger.Container do
   Retrieves this container minus the given environment variable.
   """
   @spec without_env_variable(t(), String.t()) :: Dagger.Container.t()
-  def without_env_variable(%__MODULE__{} = container, name) do
+  def without_env_variable(%__MODULE__{} = container, name) when is_binary(name) do
     query_builder =
       container.query_builder |> QB.select("withoutEnvVariable", name: name)
 
@@ -1427,9 +1639,10 @@ defmodule Dagger.Container do
   @doc """
   Unexpose a previously exposed port.
   """
-  @spec without_exposed_port(t(), integer(), [{:protocol, Dagger.NetworkProtocol.t() | nil}]) ::
+  @spec without_exposed_port(t(), integer(), [{:protocol, Dagger.NetworkProtocol.t()}]) ::
           Dagger.Container.t()
-  def without_exposed_port(%__MODULE__{} = container, port, optional_args \\ []) do
+  def without_exposed_port(%__MODULE__{} = container, port, optional_args \\ [])
+      when is_integer(port) do
     query_builder =
       container.query_builder
       |> QB.select("withoutExposedPort", port: port, protocol: optional_args[:protocol])
@@ -1443,8 +1656,8 @@ defmodule Dagger.Container do
   @doc """
   Retrieves this container with the file at the given path removed.
   """
-  @spec without_file(t(), String.t(), [{:expand, boolean() | nil}]) :: Dagger.Container.t()
-  def without_file(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec without_file(t(), String.t(), [{:expand, boolean()}]) :: Dagger.Container.t()
+  def without_file(%__MODULE__{} = container, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withoutFile", path: path, expand: optional_args[:expand])
@@ -1458,8 +1671,8 @@ defmodule Dagger.Container do
   @doc """
   Return a new container spanshot with specified files removed
   """
-  @spec without_files(t(), [String.t()], [{:expand, boolean() | nil}]) :: Dagger.Container.t()
-  def without_files(%__MODULE__{} = container, paths, optional_args \\ []) do
+  @spec without_files(t(), [String.t()], [{:expand, boolean()}]) :: Dagger.Container.t()
+  def without_files(%__MODULE__{} = container, paths, optional_args \\ []) when is_list(paths) do
     query_builder =
       container.query_builder
       |> QB.select("withoutFiles", paths: paths, expand: optional_args[:expand])
@@ -1474,7 +1687,7 @@ defmodule Dagger.Container do
   Retrieves this container minus the given environment label.
   """
   @spec without_label(t(), String.t()) :: Dagger.Container.t()
-  def without_label(%__MODULE__{} = container, name) do
+  def without_label(%__MODULE__{} = container, name) when is_binary(name) do
     query_builder =
       container.query_builder |> QB.select("withoutLabel", name: name)
 
@@ -1487,8 +1700,8 @@ defmodule Dagger.Container do
   @doc """
   Retrieves this container after unmounting everything at the given path.
   """
-  @spec without_mount(t(), String.t(), [{:expand, boolean() | nil}]) :: Dagger.Container.t()
-  def without_mount(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec without_mount(t(), String.t(), [{:expand, boolean()}]) :: Dagger.Container.t()
+  def without_mount(%__MODULE__{} = container, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withoutMount", path: path, expand: optional_args[:expand])
@@ -1503,7 +1716,7 @@ defmodule Dagger.Container do
   Retrieves this container without the registry authentication of a given address.
   """
   @spec without_registry_auth(t(), String.t()) :: Dagger.Container.t()
-  def without_registry_auth(%__MODULE__{} = container, address) do
+  def without_registry_auth(%__MODULE__{} = container, address) when is_binary(address) do
     query_builder =
       container.query_builder |> QB.select("withoutRegistryAuth", address: address)
 
@@ -1517,7 +1730,7 @@ defmodule Dagger.Container do
   Retrieves this container minus the given environment variable containing the secret.
   """
   @spec without_secret_variable(t(), String.t()) :: Dagger.Container.t()
-  def without_secret_variable(%__MODULE__{} = container, name) do
+  def without_secret_variable(%__MODULE__{} = container, name) when is_binary(name) do
     query_builder =
       container.query_builder |> QB.select("withoutSecretVariable", name: name)
 
@@ -1530,8 +1743,9 @@ defmodule Dagger.Container do
   @doc """
   Retrieves this container with a previously added Unix socket removed.
   """
-  @spec without_unix_socket(t(), String.t(), [{:expand, boolean() | nil}]) :: Dagger.Container.t()
-  def without_unix_socket(%__MODULE__{} = container, path, optional_args \\ []) do
+  @spec without_unix_socket(t(), String.t(), [{:expand, boolean()}]) :: Dagger.Container.t()
+  def without_unix_socket(%__MODULE__{} = container, path, optional_args \\ [])
+      when is_binary(path) do
     query_builder =
       container.query_builder
       |> QB.select("withoutUnixSocket", path: path, expand: optional_args[:expand])
@@ -1562,7 +1776,7 @@ defmodule Dagger.Container do
   Retrieves this container minus the given volatile environment variable.
   """
   @spec without_volatile_variable(t(), String.t()) :: Dagger.Container.t()
-  def without_volatile_variable(%__MODULE__{} = container, name) do
+  def without_volatile_variable(%__MODULE__{} = container, name) when is_binary(name) do
     query_builder =
       container.query_builder |> QB.select("withoutVolatileVariable", name: name)
 

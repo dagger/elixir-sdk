@@ -10,10 +10,9 @@ defmodule Dagger.Cloud do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   A unique identifier for this Cloud.
@@ -32,7 +31,7 @@ defmodule Dagger.Cloud do
   @spec trace_url(t()) :: {:ok, String.t()} | {:error, term()}
   def trace_url(%__MODULE__{} = cloud) do
     query_builder =
-      cloud.query_builder |> QB.select("traceURL")
+      cloud.query_builder |> QB.select("traceUrl")
 
     Client.execute(cloud.client, query_builder)
   end

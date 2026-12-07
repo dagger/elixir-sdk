@@ -10,10 +10,9 @@ defmodule Dagger.LLMContentBlock do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   The arguments passed to the tool, JSON-encoded (for TOOL_CALL kind).
@@ -33,6 +32,39 @@ defmodule Dagger.LLMContentBlock do
   def call_id(%__MODULE__{} = llm_content_block) do
     query_builder =
       llm_content_block.query_builder |> QB.select("callId")
+
+    Client.execute(llm_content_block.client, query_builder)
+  end
+
+  @doc """
+  Ordered content returned by a tool, following any text (for TOOL_RESULT kind).
+  """
+  @spec content(t()) :: {:ok, [Dagger.LLMContentBlock.t()]} | {:error, term()}
+  def content(%__MODULE__{} = llm_content_block) do
+    query_builder =
+      llm_content_block.query_builder |> QB.select("content") |> QB.select_fields(["id"])
+
+    with {:ok, items} <- Client.execute(llm_content_block.client, query_builder) do
+      {:ok,
+       for %{"id" => id} <- items do
+         %Dagger.LLMContentBlock{
+           query_builder:
+             QB.query()
+             |> QB.select("node", id: id)
+             |> QB.inline_fragment("LLMContentBlock"),
+           client: llm_content_block.client
+         }
+       end}
+    end
+  end
+
+  @doc """
+  The media bytes (for IMAGE, AUDIO, or DOCUMENT kinds).
+  """
+  @spec data(t()) :: {:ok, Dagger.Bytes.t()} | {:error, term()}
+  def data(%__MODULE__{} = llm_content_block) do
+    query_builder =
+      llm_content_block.query_builder |> QB.select("data")
 
     Client.execute(llm_content_block.client, query_builder)
   end
@@ -71,6 +103,17 @@ defmodule Dagger.LLMContentBlock do
       {:ok, enum} -> {:ok, Dagger.LLMContentBlockKind.from_string(enum)}
       error -> error
     end
+  end
+
+  @doc """
+  The media MIME type (for IMAGE, AUDIO, or DOCUMENT kinds).
+  """
+  @spec mime_type(t()) :: {:ok, String.t()} | {:error, term()}
+  def mime_type(%__MODULE__{} = llm_content_block) do
+    query_builder =
+      llm_content_block.query_builder |> QB.select("mimeType")
+
+    Client.execute(llm_content_block.client, query_builder)
   end
 
   @doc """

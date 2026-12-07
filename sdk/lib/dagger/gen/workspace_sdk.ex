@@ -10,10 +10,9 @@ defmodule Dagger.WorkspaceSDK do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Clients generated with this SDK.
@@ -35,6 +34,20 @@ defmodule Dagger.WorkspaceSDK do
          }
        end}
     end
+  end
+
+  @doc """
+  Generate the modules and clients managed by this SDK.
+  """
+  @spec generate(t()) :: Dagger.Changeset.t()
+  def generate(%__MODULE__{} = workspace_sdk) do
+    query_builder =
+      workspace_sdk.query_builder |> QB.select("generate")
+
+    %Dagger.Changeset{
+      query_builder: query_builder,
+      client: workspace_sdk.client
+    }
   end
 
   @doc """
@@ -90,6 +103,27 @@ defmodule Dagger.WorkspaceSDK do
       workspace_sdk.query_builder |> QB.select("ref")
 
     Client.execute(workspace_sdk.client, query_builder)
+  end
+
+  @doc """
+  The value a setting records in this SDK's scope settings, as a native JSON value.
+
+  Reads [sdks.<name>.scopes."<scope>".settings] from the workspace config, in the scope whose key resolves to path. The setting key is matched without regard to case.
+
+  Null when no scope resolves to path, or the scope records no such setting. Fails when the config is invalid, path escapes the workspace root, key matches several recorded settings, or the value cannot be represented as JSON.
+
+  Fails when this SDK is no longer installed in the workspace config, even if Workspace.sdk returned it earlier.
+  """
+  @spec scope_setting(t(), String.t(), String.t()) :: Dagger.JSONValue.t() | nil
+  def scope_setting(%__MODULE__{} = workspace_sdk, path, key)
+      when is_binary(path) and is_binary(key) do
+    query_builder =
+      workspace_sdk.query_builder |> QB.select("scopeSetting", path: path, key: key)
+
+    %Dagger.JSONValue{
+      query_builder: query_builder,
+      client: workspace_sdk.client
+    }
   end
 end
 

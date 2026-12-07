@@ -10,10 +10,9 @@ defmodule Dagger.FunctionCall do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   A unique identifier for this FunctionCall.
@@ -85,7 +84,7 @@ defmodule Dagger.FunctionCall do
   Return an error from the function.
   """
   @spec return_error(t(), Dagger.Error.t()) :: :ok | {:error, term()}
-  def return_error(%__MODULE__{} = function_call, error) do
+  def return_error(%__MODULE__{} = function_call, %Dagger.Error{} = error) do
     query_builder =
       function_call.query_builder |> QB.select("returnError", error: Dagger.ID.id!(error))
 
@@ -99,7 +98,7 @@ defmodule Dagger.FunctionCall do
   Set the return value of the function call to the provided value.
   """
   @spec return_value(t(), Dagger.JSON.t()) :: :ok | {:error, term()}
-  def return_value(%__MODULE__{} = function_call, value) do
+  def return_value(%__MODULE__{} = function_call, value) when is_binary(value) do
     query_builder =
       function_call.query_builder |> QB.select("returnValue", value: value)
 

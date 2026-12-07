@@ -10,10 +10,9 @@ defmodule Dagger.Error do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   A unique identifier for this Error.
@@ -63,7 +62,7 @@ defmodule Dagger.Error do
   Add a value to the error.
   """
   @spec with_value(t(), String.t(), Dagger.JSON.t()) :: Dagger.Error.t()
-  def with_value(%__MODULE__{} = error, name, value) do
+  def with_value(%__MODULE__{} = error, name, value) when is_binary(name) and is_binary(value) do
     query_builder =
       error.query_builder |> QB.select("withValue", name: name, value: value)
 

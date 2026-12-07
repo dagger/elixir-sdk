@@ -13,7 +13,69 @@ defmodule Dagger.LLM do
   @derive Dagger.Sync
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
+
+  @doc """
+  Reconstruct a spawned agent from its runtime handle.
+
+  This is the lookup spawn pins its result's identity through: the returned handle's ID is an honest, replayable chain denoting the one instance the spawn minted. It never creates an instance itself.
+
+  > #### Experimental {: .warning}
+  >
+  > Agent APIs are likely to change.
+  """
+  @spec agent(t(), String.t(), String.t()) :: Dagger.Agent.t()
+  def agent(%__MODULE__{} = llm, handle, name) when is_binary(handle) and is_binary(name) do
+    query_builder =
+      llm.query_builder |> QB.select("agent", handle: handle, name: name)
+
+    %Dagger.Agent{
+      query_builder: query_builder,
+      client: llm.client
+    }
+  end
+
+  @doc """
+  Discover every artifact this conversation can address, as one selection, without evaluating their values.
+
+  Tool objects bound with withTools contribute their modules' artifacts, rooted at their current values: evaluating one reads the live state of the bound tools, not a fresh construction. If a module's main object is bound, only its tree is included; otherwise each bound object of that module contributes its own tree. Addresses start with the module name. These artifacts have no workspace of their own: they evaluate in the LLM's bound workspace, if any, whoever evaluates them.
+
+  The workspace part is the artifacts of the workspace bound with withWorkspace, as returned by Workspace.artifacts; an LLM with no bound workspace has none. A workspace module with the same name as a module with bound tool objects is omitted: the bound tools shadow it. Unless they are only a plain construction of the module, which has no state of its own: then the workspace module's artifacts are kept instead.
+
+  Tool arguments that take an address resolve it here: a DAG address to one object, or, for Artifacts and Artifact arguments, a selection filtered like filterUri.
+
+  > #### Experimental {: .warning}
+  >
+  > Agent APIs are likely to change.
+  """
+  @spec artifacts(t(), [{:include, [String.t()]}]) :: Dagger.Artifacts.t()
+  def artifacts(%__MODULE__{} = llm, optional_args \\ []) do
+    query_builder =
+      llm.query_builder |> QB.select("artifacts", include: optional_args[:include])
+
+    %Dagger.Artifacts{
+      query_builder: query_builder,
+      client: llm.client
+    }
+  end
+
+  @doc """
+  Run expertise on this conversation, passing it through each function in order, and record it in expertise.
+
+  Composing an entry that is already recorded refreshes its module: the module's contributions are cleared, all of its recorded entries run again, and compatible tool state is kept. Other contributions are untouched.
+
+  Agent arguments receive the agent that owns this conversation. Without one, entries requiring an Agent are skipped.
+  """
+  @spec compose(t(), [Dagger.Expertise.t()]) :: Dagger.LLM.t()
+  def compose(%__MODULE__{} = llm, expertise) when is_list(expertise) do
+    query_builder =
+      llm.query_builder |> QB.select("compose", expertise: Enum.map(expertise, &Dagger.ID.id!/1))
+
+    %Dagger.LLM{
+      query_builder: query_builder,
+      client: llm.client
+    }
+  end
 
   @doc """
   estimated number of tokens currently occupying the context window; unlike tokenUsage this is not cumulative over the session
@@ -38,10 +100,32 @@ defmodule Dagger.LLM do
   end
 
   @doc """
+  Expertise composed into this conversation, in order.
+  """
+  @spec expertise(t()) :: {:ok, [Dagger.Expertise.t()]} | {:error, term()}
+  def expertise(%__MODULE__{} = llm) do
+    query_builder =
+      llm.query_builder |> QB.select("expertise") |> QB.select_fields(["id"])
+
+    with {:ok, items} <- Client.execute(llm.client, query_builder) do
+      {:ok,
+       for %{"id" => id} <- items do
+         %Dagger.Expertise{
+           query_builder:
+             QB.query()
+             |> QB.select("node", id: id)
+             |> QB.inline_fragment("Expertise"),
+           client: llm.client
+         }
+       end}
+    end
+  end
+
+  @doc """
   Fork the conversation, so that otherwise-identical follow-ups evaluate independently instead of deduplicating to a single cached result.
   """
   @spec fork(t(), String.t()) :: Dagger.LLM.t()
-  def fork(%__MODULE__{} = llm, label) do
+  def fork(%__MODULE__{} = llm, label) when is_binary(label) do
     query_builder =
       llm.query_builder |> QB.select("fork", label: label)
 
@@ -87,8 +171,7 @@ defmodule Dagger.LLM do
   @doc """
   Send the queued prompt and step the model against the available tools, until it ends its turn: a reply with no tool calls and nothing left queued.
   """
-  @spec loop(t(), [{:max_steps, integer() | nil}, {:max_tokens, integer() | nil}]) ::
-          Dagger.LLM.t()
+  @spec loop(t(), [{:max_steps, integer()}, {:max_tokens, integer()}]) :: Dagger.LLM.t()
   def loop(%__MODULE__{} = llm, optional_args \\ []) do
     query_builder =
       llm.query_builder
@@ -137,17 +220,6 @@ defmodule Dagger.LLM do
   end
 
   @doc """
-  A portable, self-contained ID for the conversation that node() can resolve in any session. Unlike id, which may return an engine-local runtime handle valid only within the current session, this returns the recipe form suitable for persisting and later restoring the conversation. The recipe is flattened: bindings superseded during the session (workspace overlays recorded by each mutating tool call, and re-bound toolsets) are dropped, while the current workspace binding — including any pending, un-exported edits — is preserved.
-  """
-  @spec portable_id(t()) :: {:ok, String.t()} | {:error, term()}
-  def portable_id(%__MODULE__{} = llm) do
-    query_builder =
-      llm.query_builder |> QB.select("portableID")
-
-    Client.execute(llm.client, query_builder)
-  end
-
-  @doc """
   The provider serving the model, e.g. "anthropic", "openai", "google", or "local".
   """
   @spec provider(t()) :: {:ok, String.t()} | {:error, term()}
@@ -167,26 +239,6 @@ defmodule Dagger.LLM do
       llm.query_builder |> QB.select("reasoningEffort")
 
     Client.execute(llm.client, query_builder)
-  end
-
-  @doc """
-  Re-emit telemetry spans for the full message history, so a loaded conversation displays in the TUI.
-  """
-  @spec replay(t()) :: {:ok, Dagger.LLM.t()} | {:error, term()}
-  def replay(%__MODULE__{} = llm) do
-    query_builder =
-      llm.query_builder |> QB.select("replay")
-
-    with {:ok, id} <- Client.execute(llm.client, query_builder) do
-      {:ok,
-       %Dagger.LLM{
-         query_builder:
-           QB.query()
-           |> QB.select("node", id: id)
-           |> QB.inline_fragment("LLM"),
-         client: llm.client
-       }}
-    end
   end
 
   @doc """
@@ -212,9 +264,49 @@ defmodule Dagger.LLM do
   end
 
   @doc """
+  Spawn the conversation as an agent: a startable, addressable evaluation loop seeded with this conversation's state, tools, and workspace.
+
+  Every spawn mints a unique agent instance — two spawns of an identical conversation are two distinct agents, like two calls to a process spawn. The result is pinned to the instance (via the agent lookup field), so re-loading its ID re-addresses the same agent from any request in the session.
+
+  The loop is not started: the agent spends nothing until it is prompted or resumed, and any input pending on the conversation is stepped then.
+
+  With a handle, spawn restores an instance instead of minting one: this conversation becomes the committed history of the agent that handle names, so prompting it continues where it left off — rebuild a conversation's ID from a trace, load it, and spawn it under the handle it belonged to. Fails if that instance already has a runtime entry in this session: a restore must happen before anything else addresses the instance, since by then it may have stepped.
+
+  > #### Experimental {: .warning}
+  >
+  > Agent APIs are likely to change.
+  """
+  @spec spawn(t(), [
+          {:expertise, [Dagger.Expertise.t()]},
+          {:name, String.t()},
+          {:handle, String.t()},
+          {:state, Dagger.AgentState.t()},
+          {:parent_handle, String.t()},
+          {:error, String.t()}
+        ]) :: {:ok, String.t()} | {:error, term()}
+  def spawn(%__MODULE__{} = llm, optional_args \\ []) do
+    query_builder =
+      llm.query_builder
+      |> QB.select("spawn",
+        expertise:
+          if(optional_args[:expertise],
+            do: Enum.map(optional_args[:expertise], &Dagger.ID.id!/1),
+            else: nil
+          ),
+        name: optional_args[:name],
+        handle: optional_args[:handle],
+        state: optional_args[:state],
+        parentHandle: optional_args[:parent_handle],
+        error: optional_args[:error]
+      )
+
+    Client.execute(llm.client, query_builder)
+  end
+
+  @doc """
   Advance the conversation by a single step: send the queued prompt or tool results to the model, evaluate any tool calls it makes, and queue their results. Use loop to step until the model ends its turn.
   """
-  @spec step(t(), [{:max_tokens, integer() | nil}]) :: Dagger.LLM.t()
+  @spec step(t(), [{:max_tokens, integer()}]) :: Dagger.LLM.t()
   def step(%__MODULE__{} = llm, optional_args \\ []) do
     query_builder =
       llm.query_builder |> QB.select("step", maxTokens: optional_args[:max_tokens])
@@ -282,12 +374,48 @@ defmodule Dagger.LLM do
   end
 
   @doc """
+  Queue one user message containing ordered text and media blocks.
+  """
+  @spec with_content(t(), [Dagger.LLMContentBlockInput.t()], [
+          {:origin, Dagger.LLMMessageOriginInput.t()}
+        ]) :: Dagger.LLM.t()
+  def with_content(%__MODULE__{} = llm, content, optional_args \\ []) when is_list(content) do
+    query_builder =
+      llm.query_builder
+      |> QB.select("withContent", content: content, origin: optional_args[:origin])
+
+    %Dagger.LLM{
+      query_builder: query_builder,
+      client: llm.client
+    }
+  end
+
+  @doc """
+  Queue an image, audio, or PDF file as one user message. Media bytes are stored in the conversation.
+  """
+  @spec with_content_file(t(), Dagger.File.t(), [{:mime_type, String.t()}]) :: Dagger.LLM.t()
+  def with_content_file(%__MODULE__{} = llm, %Dagger.File{} = file, optional_args \\ []) do
+    query_builder =
+      llm.query_builder
+      |> QB.select("withContentFile",
+        file: Dagger.ID.id!(file),
+        mimeType: optional_args[:mime_type]
+      )
+
+    %Dagger.LLM{
+      query_builder: query_builder,
+      client: llm.client
+    }
+  end
+
+  @doc """
   Add an external MCP server to the LLM
   """
   @spec with_mcp_server(t(), String.t(), Dagger.Service.t()) :: Dagger.LLM.t()
-  def with_mcp_server(%__MODULE__{} = llm, name, service) do
+  def with_mcp_server(%__MODULE__{} = llm, name, %Dagger.Service{} = service)
+      when is_binary(name) do
     query_builder =
-      llm.query_builder |> QB.select("withMCPServer", name: name, service: Dagger.ID.id!(service))
+      llm.query_builder |> QB.select("withMcpServer", name: name, service: Dagger.ID.id!(service))
 
     %Dagger.LLM{
       query_builder: query_builder,
@@ -298,8 +426,8 @@ defmodule Dagger.LLM do
   @doc """
   Change the model for the rest of the conversation. The message history is preserved; the new model takes effect on the next step.
   """
-  @spec with_model(t(), String.t(), [{:provider, String.t() | nil}]) :: Dagger.LLM.t()
-  def with_model(%__MODULE__{} = llm, model, optional_args \\ []) do
+  @spec with_model(t(), String.t(), [{:provider, String.t()}]) :: Dagger.LLM.t()
+  def with_model(%__MODULE__{} = llm, model, optional_args \\ []) when is_binary(model) do
     query_builder =
       llm.query_builder
       |> QB.select("withModel", model: model, provider: optional_args[:provider])
@@ -313,10 +441,11 @@ defmodule Dagger.LLM do
   @doc """
   Queue a user prompt, to be sent to the model on the next step or loop.
   """
-  @spec with_prompt(t(), String.t()) :: Dagger.LLM.t()
-  def with_prompt(%__MODULE__{} = llm, prompt) do
+  @spec with_prompt(t(), String.t(), [{:origin, Dagger.LLMMessageOriginInput.t()}]) ::
+          Dagger.LLM.t()
+  def with_prompt(%__MODULE__{} = llm, prompt, optional_args \\ []) when is_binary(prompt) do
     query_builder =
-      llm.query_builder |> QB.select("withPrompt", prompt: prompt)
+      llm.query_builder |> QB.select("withPrompt", prompt: prompt, origin: optional_args[:origin])
 
     %Dagger.LLM{
       query_builder: query_builder,
@@ -328,7 +457,7 @@ defmodule Dagger.LLM do
   Queue a file's contents as a user prompt, like withPrompt.
   """
   @spec with_prompt_file(t(), Dagger.File.t()) :: Dagger.LLM.t()
-  def with_prompt_file(%__MODULE__{} = llm, file) do
+  def with_prompt_file(%__MODULE__{} = llm, %Dagger.File{} = file) do
     query_builder =
       llm.query_builder |> QB.select("withPromptFile", file: Dagger.ID.id!(file))
 
@@ -342,7 +471,7 @@ defmodule Dagger.LLM do
   Change the reasoning effort for the rest of the conversation, overriding any configured default. The message history is preserved; the new effort takes effect on the next step.
   """
   @spec with_reasoning_effort(t(), String.t()) :: Dagger.LLM.t()
-  def with_reasoning_effort(%__MODULE__{} = llm, effort) do
+  def with_reasoning_effort(%__MODULE__{} = llm, effort) when is_binary(effort) do
     query_builder =
       llm.query_builder |> QB.select("withReasoningEffort", effort: effort)
 
@@ -356,13 +485,13 @@ defmodule Dagger.LLM do
   Append an assistant response to the message history without calling the model, e.g. to reconstruct a conversation from another source.
   """
   @spec with_response(t(), [Dagger.LLMContentBlockInput.t()], [
-          {:input_tokens, integer() | nil},
-          {:output_tokens, integer() | nil},
-          {:cached_token_reads, integer() | nil},
-          {:cached_token_writes, integer() | nil},
-          {:total_tokens, integer() | nil}
+          {:input_tokens, integer()},
+          {:output_tokens, integer()},
+          {:cached_token_reads, integer()},
+          {:cached_token_writes, integer()},
+          {:total_tokens, integer()}
         ]) :: Dagger.LLM.t()
-  def with_response(%__MODULE__{} = llm, content, optional_args \\ []) do
+  def with_response(%__MODULE__{} = llm, content, optional_args \\ []) when is_list(content) do
     query_builder =
       llm.query_builder
       |> QB.select("withResponse",
@@ -384,9 +513,23 @@ defmodule Dagger.LLM do
   Install skills from a directory, adding them to the skills the model discovers with ListSkills and reads with ReadSkill. Each skill is a directory containing a SKILL.md with name and description frontmatter, discovered anywhere in the tree. Installed skills take precedence over skills discovered in the workspace, but cannot shadow the engine's built-in skills.
   """
   @spec with_skills(t(), Dagger.Directory.t()) :: Dagger.LLM.t()
-  def with_skills(%__MODULE__{} = llm, directory) do
+  def with_skills(%__MODULE__{} = llm, %Dagger.Directory{} = directory) do
     query_builder =
       llm.query_builder |> QB.select("withSkills", directory: Dagger.ID.id!(directory))
+
+    %Dagger.LLM{
+      query_builder: query_builder,
+      client: llm.client
+    }
+  end
+
+  @doc """
+  Switch to the configured small model for the current provider, or that provider's recommended default. The message history is preserved; unknown providers without a small-model configuration keep their current model.
+  """
+  @spec with_small_model(t()) :: Dagger.LLM.t()
+  def with_small_model(%__MODULE__{} = llm) do
+    query_builder =
+      llm.query_builder |> QB.select("withSmallModel")
 
     %Dagger.LLM{
       query_builder: query_builder,
@@ -398,7 +541,7 @@ defmodule Dagger.LLM do
   Add a system prompt, instructing the model across the whole conversation.
   """
   @spec with_system_prompt(t(), String.t()) :: Dagger.LLM.t()
-  def with_system_prompt(%__MODULE__{} = llm, prompt) do
+  def with_system_prompt(%__MODULE__{} = llm, prompt) when is_binary(prompt) do
     query_builder =
       llm.query_builder |> QB.select("withSystemPrompt", prompt: prompt)
 
@@ -411,11 +554,19 @@ defmodule Dagger.LLM do
   @doc """
   Append the result of a tool call to the message history.
   """
-  @spec with_tool_result(t(), String.t(), String.t(), boolean()) :: Dagger.LLM.t()
-  def with_tool_result(%__MODULE__{} = llm, call_id, content, errored) do
+  @spec with_tool_result(t(), String.t(), String.t(), boolean(), [
+          {:blocks, [Dagger.LLMContentBlockInput.t()]}
+        ]) :: Dagger.LLM.t()
+  def with_tool_result(%__MODULE__{} = llm, call_id, content, errored, optional_args \\ [])
+      when is_binary(call_id) and is_binary(content) and is_boolean(errored) do
     query_builder =
       llm.query_builder
-      |> QB.select("withToolResult", callId: call_id, content: content, errored: errored)
+      |> QB.select("withToolResult",
+        callId: call_id,
+        content: content,
+        errored: errored,
+        blocks: optional_args[:blocks]
+      )
 
     %Dagger.LLM{
       query_builder: query_builder,
@@ -426,11 +577,16 @@ defmodule Dagger.LLM do
   @doc """
   Expose an object's methods as tools. Every eligible method of the bound object becomes a tool; a tool that returns this object's own type replaces it as the new state. Repeatable to bind several objects.
   """
-  @spec with_tools(t(), Dagger.Node.t(), [{:except, [String.t()]}]) :: Dagger.LLM.t()
-  def with_tools(%__MODULE__{} = llm, object, optional_args \\ []) do
+  @spec with_tools(t(), Dagger.Node.t(), [{:except, [String.t()]}, {:version, integer()}]) ::
+          Dagger.LLM.t()
+  def with_tools(%__MODULE__{} = llm, object, optional_args \\ []) when is_struct(object) do
     query_builder =
       llm.query_builder
-      |> QB.select("withTools", object: Dagger.ID.id!(object), except: optional_args[:except])
+      |> QB.select("withTools",
+        object: Dagger.ID.id!(object),
+        except: optional_args[:except],
+        version: optional_args[:version]
+      )
 
     %Dagger.LLM{
       query_builder: query_builder,
@@ -442,7 +598,7 @@ defmodule Dagger.LLM do
   Bind the LLM to a workspace, exposing its modules as tools exactly as the Dagger CLI would serve them for that workspace.
   """
   @spec with_workspace(t(), Dagger.Workspace.t()) :: Dagger.LLM.t()
-  def with_workspace(%__MODULE__{} = llm, workspace) do
+  def with_workspace(%__MODULE__{} = llm, %Dagger.Workspace{} = workspace) do
     query_builder =
       llm.query_builder |> QB.select("withWorkspace", workspace: Dagger.ID.id!(workspace))
 

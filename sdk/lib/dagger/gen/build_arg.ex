@@ -8,5 +8,7 @@ defmodule Dagger.BuildArg do
 
   @type t() :: %__MODULE__{name: String.t(), value: String.t()}
 
+  @enforce_keys [:name, :value]
+
   defstruct [:name, :value]
 end

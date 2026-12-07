@@ -13,7 +13,7 @@ defmodule Dagger.Directory do
   @derive Dagger.Sync
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Converts this directory to a local git repository
@@ -32,7 +32,7 @@ defmodule Dagger.Directory do
   @doc """
   Load the directory as a Dagger module source
   """
-  @spec as_module(t(), [{:source_root_path, String.t() | nil}]) :: Dagger.Module.t()
+  @spec as_module(t(), [{:source_root_path, String.t()}]) :: Dagger.Module.t()
   def as_module(%__MODULE__{} = directory, optional_args \\ []) do
     query_builder =
       directory.query_builder
@@ -47,7 +47,7 @@ defmodule Dagger.Directory do
   @doc """
   Load the directory as a Dagger module source
   """
-  @spec as_module_source(t(), [{:source_root_path, String.t() | nil}]) :: Dagger.ModuleSource.t()
+  @spec as_module_source(t(), [{:source_root_path, String.t()}]) :: Dagger.ModuleSource.t()
   def as_module_source(%__MODULE__{} = directory, optional_args \\ []) do
     query_builder =
       directory.query_builder
@@ -62,7 +62,7 @@ defmodule Dagger.Directory do
   @doc """
   Creates a synthetic workspace from this directory.
   """
-  @spec as_workspace(t(), [{:cwd, String.t() | nil}]) :: Dagger.Workspace.t()
+  @spec as_workspace(t(), [{:cwd, String.t()}]) :: Dagger.Workspace.t()
   def as_workspace(%__MODULE__{} = directory, optional_args \\ []) do
     query_builder =
       directory.query_builder |> QB.select("asWorkspace", cwd: optional_args[:cwd])
@@ -79,7 +79,7 @@ defmodule Dagger.Directory do
   The difference is encoded as a changeset, which also tracks removed files, and can be applied to other directories.
   """
   @spec changes(t(), Dagger.Directory.t()) :: Dagger.Changeset.t()
-  def changes(%__MODULE__{} = directory, from) do
+  def changes(%__MODULE__{} = directory, %Dagger.Directory{} = from) do
     query_builder =
       directory.query_builder |> QB.select("changes", from: Dagger.ID.id!(from))
 
@@ -93,7 +93,7 @@ defmodule Dagger.Directory do
   Change the owner of the directory contents recursively.
   """
   @spec chown(t(), String.t(), String.t()) :: Dagger.Directory.t()
-  def chown(%__MODULE__{} = directory, path, owner) do
+  def chown(%__MODULE__{} = directory, path, owner) when is_binary(path) and is_binary(owner) do
     query_builder =
       directory.query_builder |> QB.select("chown", path: path, owner: owner)
 
@@ -107,7 +107,7 @@ defmodule Dagger.Directory do
   Return the difference between this directory and an another directory. The difference is encoded as a directory.
   """
   @spec diff(t(), Dagger.Directory.t()) :: Dagger.Directory.t()
-  def diff(%__MODULE__{} = directory, other) do
+  def diff(%__MODULE__{} = directory, %Dagger.Directory{} = other) do
     query_builder =
       directory.query_builder |> QB.select("diff", other: Dagger.ID.id!(other))
 
@@ -131,10 +131,15 @@ defmodule Dagger.Directory do
   @doc """
   Retrieves a directory at the given path.
   """
-  @spec directory(t(), String.t()) :: Dagger.Directory.t()
-  def directory(%__MODULE__{} = directory, path) do
+  @spec directory(t(), String.t(), [{:resolve_broken_symlinks, boolean()}]) ::
+          Dagger.Directory.t()
+  def directory(%__MODULE__{} = directory, path, optional_args \\ []) when is_binary(path) do
     query_builder =
-      directory.query_builder |> QB.select("directory", path: path)
+      directory.query_builder
+      |> QB.select("directory",
+        path: path,
+        resolveBrokenSymlinks: optional_args[:resolve_broken_symlinks]
+      )
 
     %Dagger.Directory{
       query_builder: query_builder,
@@ -146,13 +151,13 @@ defmodule Dagger.Directory do
   Use Dockerfile compatibility to build a container from this directory. Only use this function for Dockerfile compatibility. Otherwise use the native Container type directly, it is feature-complete and supports all Dockerfile features.
   """
   @spec docker_build(t(), [
-          {:dockerfile, String.t() | nil},
-          {:platform, Dagger.Platform.t() | nil},
+          {:dockerfile, String.t()},
+          {:platform, Dagger.Platform.t()},
           {:build_args, [Dagger.BuildArg.t()]},
-          {:target, String.t() | nil},
+          {:target, String.t()},
           {:secrets, [Dagger.Secret.t()]},
-          {:no_init, boolean() | nil},
-          {:ssh, Dagger.Socket.t() | nil}
+          {:no_init, boolean()},
+          {:ssh, Dagger.Socket.t()}
         ]) :: Dagger.Container.t()
   def docker_build(%__MODULE__{} = directory, optional_args \\ []) do
     query_builder =
@@ -180,7 +185,7 @@ defmodule Dagger.Directory do
   @doc """
   Returns a list of files and directories at the given path.
   """
-  @spec entries(t(), [{:path, String.t() | nil}]) :: {:ok, [String.t()]} | {:error, term()}
+  @spec entries(t(), [{:path, String.t()}]) :: {:ok, [String.t()]} | {:error, term()}
   def entries(%__MODULE__{} = directory, optional_args \\ []) do
     query_builder =
       directory.query_builder |> QB.select("entries", path: optional_args[:path])
@@ -192,10 +197,10 @@ defmodule Dagger.Directory do
   check if a file or directory exists
   """
   @spec exists(t(), String.t(), [
-          {:expected_type, Dagger.ExistsType.t() | nil},
-          {:do_not_follow_symlinks, boolean() | nil}
+          {:expected_type, Dagger.ExistsType.t()},
+          {:do_not_follow_symlinks, boolean()}
         ]) :: {:ok, boolean()} | {:error, term()}
-  def exists(%__MODULE__{} = directory, path, optional_args \\ []) do
+  def exists(%__MODULE__{} = directory, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       directory.query_builder
       |> QB.select("exists",
@@ -210,9 +215,8 @@ defmodule Dagger.Directory do
   @doc """
   Writes the contents of the directory to a path on the host.
   """
-  @spec export(t(), String.t(), [{:wipe, boolean() | nil}]) ::
-          {:ok, String.t()} | {:error, term()}
-  def export(%__MODULE__{} = directory, path, optional_args \\ []) do
+  @spec export(t(), String.t(), [{:wipe, boolean()}]) :: {:ok, String.t()} | {:error, term()}
+  def export(%__MODULE__{} = directory, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       directory.query_builder |> QB.select("export", path: path, wipe: optional_args[:wipe])
 
@@ -223,7 +227,7 @@ defmodule Dagger.Directory do
   Retrieve a file at the given path.
   """
   @spec file(t(), String.t()) :: Dagger.File.t()
-  def file(%__MODULE__{} = directory, path) do
+  def file(%__MODULE__{} = directory, path) when is_binary(path) do
     query_builder =
       directory.query_builder |> QB.select("file", path: path)
 
@@ -236,11 +240,8 @@ defmodule Dagger.Directory do
   @doc """
   Return a snapshot with some paths included or excluded
   """
-  @spec filter(t(), [
-          {:exclude, [String.t()]},
-          {:include, [String.t()]},
-          {:gitignore, boolean() | nil}
-        ]) :: Dagger.Directory.t()
+  @spec filter(t(), [{:exclude, [String.t()]}, {:include, [String.t()]}, {:gitignore, boolean()}]) ::
+          Dagger.Directory.t()
   def filter(%__MODULE__{} = directory, optional_args \\ []) do
     query_builder =
       directory.query_builder
@@ -260,7 +261,7 @@ defmodule Dagger.Directory do
   Search up the directory tree for a file or directory, and return its path. If no match, return null
   """
   @spec find_up(t(), String.t(), String.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  def find_up(%__MODULE__{} = directory, name, start) do
+  def find_up(%__MODULE__{} = directory, name, start) when is_binary(name) and is_binary(start) do
     query_builder =
       directory.query_builder |> QB.select("findUp", name: name, start: start)
 
@@ -271,7 +272,7 @@ defmodule Dagger.Directory do
   Returns a list of files and directories that matche the given pattern.
   """
   @spec glob(t(), String.t()) :: {:ok, [String.t()]} | {:error, term()}
-  def glob(%__MODULE__{} = directory, pattern) do
+  def glob(%__MODULE__{} = directory, pattern) when is_binary(pattern) do
     query_builder =
       directory.query_builder |> QB.select("glob", pattern: pattern)
 
@@ -308,16 +309,16 @@ defmodule Dagger.Directory do
   @spec search(t(), String.t(), [
           {:paths, [String.t()]},
           {:globs, [String.t()]},
-          {:literal, boolean() | nil},
-          {:multiline, boolean() | nil},
-          {:dotall, boolean() | nil},
-          {:insensitive, boolean() | nil},
-          {:skip_ignored, boolean() | nil},
-          {:skip_hidden, boolean() | nil},
-          {:files_only, boolean() | nil},
-          {:limit, integer() | nil}
+          {:literal, boolean()},
+          {:multiline, boolean()},
+          {:dotall, boolean()},
+          {:insensitive, boolean()},
+          {:skip_ignored, boolean()},
+          {:skip_hidden, boolean()},
+          {:files_only, boolean()},
+          {:limit, integer()}
         ]) :: {:ok, [Dagger.SearchResult.t()]} | {:error, term()}
-  def search(%__MODULE__{} = directory, pattern, optional_args \\ []) do
+  def search(%__MODULE__{} = directory, pattern, optional_args \\ []) when is_binary(pattern) do
     query_builder =
       directory.query_builder
       |> QB.select("search",
@@ -352,9 +353,8 @@ defmodule Dagger.Directory do
   @doc """
   Return file status
   """
-  @spec stat(t(), String.t(), [{:do_not_follow_symlinks, boolean() | nil}]) ::
-          Dagger.Stat.t() | nil
-  def stat(%__MODULE__{} = directory, path, optional_args \\ []) do
+  @spec stat(t(), String.t(), [{:do_not_follow_symlinks, boolean()}]) :: Dagger.Stat.t() | nil
+  def stat(%__MODULE__{} = directory, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       directory.query_builder
       |> QB.select("stat",
@@ -392,10 +392,11 @@ defmodule Dagger.Directory do
   Opens an interactive terminal in new container with this directory mounted inside.
   """
   @spec terminal(t(), [
-          {:container, Dagger.Container.t() | nil},
+          {:container, Dagger.Container.t()},
           {:cmd, [String.t()]},
-          {:experimental_privileged_nesting, boolean() | nil},
-          {:insecure_root_capabilities, boolean() | nil}
+          {:disable_dagger_in_dagger, boolean()},
+          {:experimental_privileged_nesting, boolean()},
+          {:insecure_root_capabilities, boolean()}
         ]) :: Dagger.Directory.t()
   def terminal(%__MODULE__{} = directory, optional_args \\ []) do
     query_builder =
@@ -404,6 +405,7 @@ defmodule Dagger.Directory do
         container:
           if(optional_args[:container], do: Dagger.ID.id!(optional_args[:container]), else: nil),
         cmd: optional_args[:cmd],
+        disableDaggerInDagger: optional_args[:disable_dagger_in_dagger],
         experimentalPrivilegedNesting: optional_args[:experimental_privileged_nesting],
         insecureRootCapabilities: optional_args[:insecure_root_capabilities]
       )
@@ -418,7 +420,7 @@ defmodule Dagger.Directory do
   Return a directory with changes from another directory applied to it.
   """
   @spec with_changes(t(), Dagger.Changeset.t()) :: Dagger.Directory.t()
-  def with_changes(%__MODULE__{} = directory, changes) do
+  def with_changes(%__MODULE__{} = directory, %Dagger.Changeset{} = changes) do
     query_builder =
       directory.query_builder |> QB.select("withChanges", changes: Dagger.ID.id!(changes))
 
@@ -434,11 +436,17 @@ defmodule Dagger.Directory do
   @spec with_directory(t(), String.t(), Dagger.Directory.t(), [
           {:exclude, [String.t()]},
           {:include, [String.t()]},
-          {:gitignore, boolean() | nil},
-          {:owner, String.t() | nil},
-          {:permissions, integer() | nil}
+          {:gitignore, boolean()},
+          {:owner, String.t()},
+          {:permissions, integer()}
         ]) :: Dagger.Directory.t()
-  def with_directory(%__MODULE__{} = directory, path, source, optional_args \\ []) do
+  def with_directory(
+        %__MODULE__{} = directory,
+        path,
+        %Dagger.Directory{} = source,
+        optional_args \\ []
+      )
+      when is_binary(path) do
     query_builder =
       directory.query_builder
       |> QB.select("withDirectory",
@@ -461,7 +469,7 @@ defmodule Dagger.Directory do
   Raise an error.
   """
   @spec with_error(t(), String.t()) :: Dagger.Directory.t()
-  def with_error(%__MODULE__{} = directory, err) do
+  def with_error(%__MODULE__{} = directory, err) when is_binary(err) do
     query_builder =
       directory.query_builder |> QB.select("withError", err: err)
 
@@ -475,10 +483,11 @@ defmodule Dagger.Directory do
   Retrieves this directory plus the contents of the given file copied to the given path.
   """
   @spec with_file(t(), String.t(), Dagger.File.t(), [
-          {:permissions, integer() | nil},
-          {:owner, String.t() | nil}
+          {:permissions, integer()},
+          {:owner, String.t()}
         ]) :: Dagger.Directory.t()
-  def with_file(%__MODULE__{} = directory, path, source, optional_args \\ []) do
+  def with_file(%__MODULE__{} = directory, path, %Dagger.File{} = source, optional_args \\ [])
+      when is_binary(path) do
     query_builder =
       directory.query_builder
       |> QB.select("withFile",
@@ -497,14 +506,15 @@ defmodule Dagger.Directory do
   @doc """
   Retrieves this directory plus the contents of the given files copied to the given path.
   """
-  @spec with_files(t(), String.t(), [String.t()], [{:permissions, integer() | nil}]) ::
+  @spec with_files(t(), String.t(), [Dagger.File.t()], [{:permissions, integer()}]) ::
           Dagger.Directory.t()
-  def with_files(%__MODULE__{} = directory, path, sources, optional_args \\ []) do
+  def with_files(%__MODULE__{} = directory, path, sources, optional_args \\ [])
+      when is_binary(path) and is_list(sources) do
     query_builder =
       directory.query_builder
       |> QB.select("withFiles",
         path: path,
-        sources: sources,
+        sources: Enum.map(sources, &Dagger.ID.id!/1),
         permissions: optional_args[:permissions]
       )
 
@@ -517,9 +527,9 @@ defmodule Dagger.Directory do
   @doc """
   Retrieves this directory plus a new directory created at the given path.
   """
-  @spec with_new_directory(t(), String.t(), [{:permissions, integer() | nil}]) ::
-          Dagger.Directory.t()
-  def with_new_directory(%__MODULE__{} = directory, path, optional_args \\ []) do
+  @spec with_new_directory(t(), String.t(), [{:permissions, integer()}]) :: Dagger.Directory.t()
+  def with_new_directory(%__MODULE__{} = directory, path, optional_args \\ [])
+      when is_binary(path) do
     query_builder =
       directory.query_builder
       |> QB.select("withNewDirectory", path: path, permissions: optional_args[:permissions])
@@ -533,9 +543,10 @@ defmodule Dagger.Directory do
   @doc """
   Return a snapshot with a new file added
   """
-  @spec with_new_file(t(), String.t(), String.t(), [{:permissions, integer() | nil}]) ::
+  @spec with_new_file(t(), String.t(), String.t(), [{:permissions, integer()}]) ::
           Dagger.Directory.t()
-  def with_new_file(%__MODULE__{} = directory, path, contents, optional_args \\ []) do
+  def with_new_file(%__MODULE__{} = directory, path, contents, optional_args \\ [])
+      when is_binary(path) and is_binary(contents) do
     query_builder =
       directory.query_builder
       |> QB.select("withNewFile",
@@ -555,11 +566,11 @@ defmodule Dagger.Directory do
 
   > #### Experimental {: .warning}
   >
-  > "This API is highly experimental and may be removed or replaced entirely."
+  > This API is highly experimental and may be removed or replaced entirely.
   """
-  @spec with_patch(t(), String.t(), [{:on_conflict, Dagger.PatchConflict.t() | nil}]) ::
+  @spec with_patch(t(), String.t(), [{:on_conflict, Dagger.PatchConflict.t()}]) ::
           Dagger.Directory.t()
-  def with_patch(%__MODULE__{} = directory, patch, optional_args \\ []) do
+  def with_patch(%__MODULE__{} = directory, patch, optional_args \\ []) when is_binary(patch) do
     query_builder =
       directory.query_builder
       |> QB.select("withPatch", patch: patch, onConflict: optional_args[:on_conflict])
@@ -575,11 +586,11 @@ defmodule Dagger.Directory do
 
   > #### Experimental {: .warning}
   >
-  > "This API is highly experimental and may be removed or replaced entirely."
+  > This API is highly experimental and may be removed or replaced entirely.
   """
-  @spec with_patch_file(t(), Dagger.File.t(), [{:on_conflict, Dagger.PatchConflict.t() | nil}]) ::
+  @spec with_patch_file(t(), Dagger.File.t(), [{:on_conflict, Dagger.PatchConflict.t()}]) ::
           Dagger.Directory.t()
-  def with_patch_file(%__MODULE__{} = directory, patch, optional_args \\ []) do
+  def with_patch_file(%__MODULE__{} = directory, %Dagger.File{} = patch, optional_args \\ []) do
     query_builder =
       directory.query_builder
       |> QB.select("withPatchFile",
@@ -594,10 +605,29 @@ defmodule Dagger.Directory do
   end
 
   @doc """
+  Retrieves this directory, declared as made for the given platform.
+
+  Declare a result whose contents are the same whichever platform made them, such as a Go package compiled for a platform by any platform's Go toolchain. An engine of another platform that makes the same directory for the same platform then finds this one, and the other way around.
+
+  The contents are not checked: a declared result that depends on the platform it was made on can be found where it doesn't belong.
+  """
+  @spec with_platform(t(), Dagger.Platform.t()) :: Dagger.Directory.t()
+  def with_platform(%__MODULE__{} = directory, platform) when is_binary(platform) do
+    query_builder =
+      directory.query_builder |> QB.select("withPlatform", platform: platform)
+
+    %Dagger.Directory{
+      query_builder: query_builder,
+      client: directory.client
+    }
+  end
+
+  @doc """
   Return a snapshot with a symlink
   """
   @spec with_symlink(t(), String.t(), String.t()) :: Dagger.Directory.t()
-  def with_symlink(%__MODULE__{} = directory, target, link_name) do
+  def with_symlink(%__MODULE__{} = directory, target, link_name)
+      when is_binary(target) and is_binary(link_name) do
     query_builder =
       directory.query_builder |> QB.select("withSymlink", target: target, linkName: link_name)
 
@@ -611,7 +641,7 @@ defmodule Dagger.Directory do
   Retrieves this directory with all file/dir timestamps set to the given time.
   """
   @spec with_timestamps(t(), integer()) :: Dagger.Directory.t()
-  def with_timestamps(%__MODULE__{} = directory, timestamp) do
+  def with_timestamps(%__MODULE__{} = directory, timestamp) when is_integer(timestamp) do
     query_builder =
       directory.query_builder |> QB.select("withTimestamps", timestamp: timestamp)
 
@@ -625,7 +655,7 @@ defmodule Dagger.Directory do
   Return a snapshot with a subdirectory removed
   """
   @spec without_directory(t(), String.t()) :: Dagger.Directory.t()
-  def without_directory(%__MODULE__{} = directory, path) do
+  def without_directory(%__MODULE__{} = directory, path) when is_binary(path) do
     query_builder =
       directory.query_builder |> QB.select("withoutDirectory", path: path)
 
@@ -639,7 +669,7 @@ defmodule Dagger.Directory do
   Return a snapshot with a file removed
   """
   @spec without_file(t(), String.t()) :: Dagger.Directory.t()
-  def without_file(%__MODULE__{} = directory, path) do
+  def without_file(%__MODULE__{} = directory, path) when is_binary(path) do
     query_builder =
       directory.query_builder |> QB.select("withoutFile", path: path)
 
@@ -653,7 +683,7 @@ defmodule Dagger.Directory do
   Return a snapshot with files removed
   """
   @spec without_files(t(), [String.t()]) :: Dagger.Directory.t()
-  def without_files(%__MODULE__{} = directory, paths) do
+  def without_files(%__MODULE__{} = directory, paths) when is_list(paths) do
     query_builder =
       directory.query_builder |> QB.select("withoutFiles", paths: paths)
 

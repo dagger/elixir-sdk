@@ -10,10 +10,23 @@ defmodule Dagger.TypeDef do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
+
+  @doc """
+  Collection metadata, or null if this object is not a collection.
+  """
+  @spec as_collection(t()) :: Dagger.CollectionTypeDef.t() | nil
+  def as_collection(%__MODULE__{} = type_def) do
+    query_builder =
+      type_def.query_builder |> QB.select("asCollection")
+
+    %Dagger.CollectionTypeDef{
+      query_builder: query_builder,
+      client: type_def.client
+    }
+  end
 
   @doc """
   If kind is ENUM, the enum-specific type definition. If kind is not ENUM, this will be null.
@@ -147,10 +160,66 @@ defmodule Dagger.TypeDef do
   end
 
   @doc """
+  Mark this object as a collection.
+  """
+  @spec with_collection(t()) :: Dagger.TypeDef.t()
+  def with_collection(%__MODULE__{} = type_def) do
+    query_builder =
+      type_def.query_builder |> QB.select("withCollection")
+
+    %Dagger.TypeDef{
+      query_builder: query_builder,
+      client: type_def.client
+    }
+  end
+
+  @doc """
+  Select the field that receives changes from the original collection.
+  """
+  @spec with_collection_delta(t(), String.t()) :: Dagger.TypeDef.t()
+  def with_collection_delta(%__MODULE__{} = type_def, name) when is_binary(name) do
+    query_builder =
+      type_def.query_builder |> QB.select("withCollectionDelta", name: name)
+
+    %Dagger.TypeDef{
+      query_builder: query_builder,
+      client: type_def.client
+    }
+  end
+
+  @doc """
+  Select the item lookup function for this collection.
+  """
+  @spec with_collection_get(t(), String.t()) :: Dagger.TypeDef.t()
+  def with_collection_get(%__MODULE__{} = type_def, name) when is_binary(name) do
+    query_builder =
+      type_def.query_builder |> QB.select("withCollectionGet", name: name)
+
+    %Dagger.TypeDef{
+      query_builder: query_builder,
+      client: type_def.client
+    }
+  end
+
+  @doc """
+  Select the stored keys field for this collection.
+  """
+  @spec with_collection_keys(t(), String.t()) :: Dagger.TypeDef.t()
+  def with_collection_keys(%__MODULE__{} = type_def, name) when is_binary(name) do
+    query_builder =
+      type_def.query_builder |> QB.select("withCollectionKeys", name: name)
+
+    %Dagger.TypeDef{
+      query_builder: query_builder,
+      client: type_def.client
+    }
+  end
+
+  @doc """
   Adds a function for constructing a new instance of an Object TypeDef, failing if the type is not an object.
   """
   @spec with_constructor(t(), Dagger.Function.t()) :: Dagger.TypeDef.t()
-  def with_constructor(%__MODULE__{} = type_def, function) do
+  def with_constructor(%__MODULE__{} = type_def, %Dagger.Function{} = function) do
     query_builder =
       type_def.query_builder |> QB.select("withConstructor", function: Dagger.ID.id!(function))
 
@@ -166,10 +235,10 @@ defmodule Dagger.TypeDef do
   Note that an enum's values may be omitted if the intent is only to refer to an enum. This is how functions are able to return their own, or any other circular reference.
   """
   @spec with_enum(t(), String.t(), [
-          {:description, String.t() | nil},
-          {:source_map, Dagger.SourceMap.t() | nil}
+          {:description, String.t()},
+          {:source_map, Dagger.SourceMap.t()}
         ]) :: Dagger.TypeDef.t()
-  def with_enum(%__MODULE__{} = type_def, name, optional_args \\ []) do
+  def with_enum(%__MODULE__{} = type_def, name, optional_args \\ []) when is_binary(name) do
     query_builder =
       type_def.query_builder
       |> QB.select("withEnum",
@@ -189,12 +258,13 @@ defmodule Dagger.TypeDef do
   Adds a static value for an Enum TypeDef, failing if the type is not an enum.
   """
   @spec with_enum_member(t(), String.t(), [
-          {:value, String.t() | nil},
-          {:description, String.t() | nil},
-          {:source_map, Dagger.SourceMap.t() | nil},
-          {:deprecated, String.t() | nil}
+          {:value, String.t()},
+          {:description, String.t()},
+          {:source_map, Dagger.SourceMap.t()},
+          {:deprecated, String.t()}
         ]) :: Dagger.TypeDef.t()
-  def with_enum_member(%__MODULE__{} = type_def, name, optional_args \\ []) do
+  def with_enum_member(%__MODULE__{} = type_def, name, optional_args \\ [])
+      when is_binary(name) do
     query_builder =
       type_def.query_builder
       |> QB.select("withEnumMember",
@@ -219,11 +289,12 @@ defmodule Dagger.TypeDef do
   Adds a static value for an Enum TypeDef, failing if the type is not an enum.
   """
   @spec with_enum_value(t(), String.t(), [
-          {:description, String.t() | nil},
-          {:source_map, Dagger.SourceMap.t() | nil},
-          {:deprecated, String.t() | nil}
+          {:description, String.t()},
+          {:source_map, Dagger.SourceMap.t()},
+          {:deprecated, String.t()}
         ]) :: Dagger.TypeDef.t()
-  def with_enum_value(%__MODULE__{} = type_def, value, optional_args \\ []) do
+  def with_enum_value(%__MODULE__{} = type_def, value, optional_args \\ [])
+      when is_binary(value) do
     query_builder =
       type_def.query_builder
       |> QB.select("withEnumValue",
@@ -244,11 +315,17 @@ defmodule Dagger.TypeDef do
   Adds a static field for an Object TypeDef, failing if the type is not an object.
   """
   @spec with_field(t(), String.t(), Dagger.TypeDef.t(), [
-          {:description, String.t() | nil},
-          {:source_map, Dagger.SourceMap.t() | nil},
-          {:deprecated, String.t() | nil}
+          {:description, String.t()},
+          {:source_map, Dagger.SourceMap.t()},
+          {:deprecated, String.t()}
         ]) :: Dagger.TypeDef.t()
-  def with_field(%__MODULE__{} = type_def_, name, type_def, optional_args \\ []) do
+  def with_field(
+        %__MODULE__{} = type_def_,
+        name,
+        %Dagger.TypeDef{} = type_def,
+        optional_args \\ []
+      )
+      when is_binary(name) do
     query_builder =
       type_def_.query_builder
       |> QB.select("withField",
@@ -270,7 +347,7 @@ defmodule Dagger.TypeDef do
   Adds a function for an Object or Interface TypeDef, failing if the type is not one of those kinds.
   """
   @spec with_function(t(), Dagger.Function.t()) :: Dagger.TypeDef.t()
-  def with_function(%__MODULE__{} = type_def, function) do
+  def with_function(%__MODULE__{} = type_def, %Dagger.Function{} = function) do
     query_builder =
       type_def.query_builder |> QB.select("withFunction", function: Dagger.ID.id!(function))
 
@@ -284,10 +361,10 @@ defmodule Dagger.TypeDef do
   Returns a TypeDef of kind Interface with the provided name.
   """
   @spec with_interface(t(), String.t(), [
-          {:description, String.t() | nil},
-          {:source_map, Dagger.SourceMap.t() | nil}
+          {:description, String.t()},
+          {:source_map, Dagger.SourceMap.t()}
         ]) :: Dagger.TypeDef.t()
-  def with_interface(%__MODULE__{} = type_def, name, optional_args \\ []) do
+  def with_interface(%__MODULE__{} = type_def, name, optional_args \\ []) when is_binary(name) do
     query_builder =
       type_def.query_builder
       |> QB.select("withInterface",
@@ -307,7 +384,31 @@ defmodule Dagger.TypeDef do
   Sets the kind of the type.
   """
   @spec with_kind(t(), Dagger.TypeDefKind.t()) :: Dagger.TypeDef.t()
-  def with_kind(%__MODULE__{} = type_def, kind) do
+  def with_kind(%__MODULE__{} = type_def, kind)
+      when kind in [
+             :STRING_KIND,
+             :INTEGER_KIND,
+             :FLOAT_KIND,
+             :BOOLEAN_KIND,
+             :SCALAR_KIND,
+             :LIST_KIND,
+             :OBJECT_KIND,
+             :INTERFACE_KIND,
+             :INPUT_KIND,
+             :VOID_KIND,
+             :ENUM_KIND,
+             :STRING,
+             :INTEGER,
+             :FLOAT,
+             :BOOLEAN,
+             :SCALAR,
+             :LIST,
+             :OBJECT,
+             :INTERFACE,
+             :INPUT,
+             :VOID,
+             :ENUM
+           ] do
     query_builder =
       type_def.query_builder |> QB.select("withKind", kind: kind)
 
@@ -321,7 +422,7 @@ defmodule Dagger.TypeDef do
   Returns a TypeDef of kind List with the provided type for its elements.
   """
   @spec with_list_of(t(), Dagger.TypeDef.t()) :: Dagger.TypeDef.t()
-  def with_list_of(%__MODULE__{} = type_def, element_type) do
+  def with_list_of(%__MODULE__{} = type_def, %Dagger.TypeDef{} = element_type) do
     query_builder =
       type_def.query_builder |> QB.select("withListOf", elementType: Dagger.ID.id!(element_type))
 
@@ -337,11 +438,11 @@ defmodule Dagger.TypeDef do
   Note that an object's fields and functions may be omitted if the intent is only to refer to an object. This is how functions are able to return their own object, or any other circular reference.
   """
   @spec with_object(t(), String.t(), [
-          {:description, String.t() | nil},
-          {:source_map, Dagger.SourceMap.t() | nil},
-          {:deprecated, String.t() | nil}
+          {:description, String.t()},
+          {:source_map, Dagger.SourceMap.t()},
+          {:deprecated, String.t()}
         ]) :: Dagger.TypeDef.t()
-  def with_object(%__MODULE__{} = type_def, name, optional_args \\ []) do
+  def with_object(%__MODULE__{} = type_def, name, optional_args \\ []) when is_binary(name) do
     query_builder =
       type_def.query_builder
       |> QB.select("withObject",
@@ -362,7 +463,7 @@ defmodule Dagger.TypeDef do
   Sets whether this type can be set to null.
   """
   @spec with_optional(t(), boolean()) :: Dagger.TypeDef.t()
-  def with_optional(%__MODULE__{} = type_def, optional) do
+  def with_optional(%__MODULE__{} = type_def, optional) when is_boolean(optional) do
     query_builder =
       type_def.query_builder |> QB.select("withOptional", optional: optional)
 
@@ -375,8 +476,8 @@ defmodule Dagger.TypeDef do
   @doc """
   Returns a TypeDef of kind Scalar with the provided name.
   """
-  @spec with_scalar(t(), String.t(), [{:description, String.t() | nil}]) :: Dagger.TypeDef.t()
-  def with_scalar(%__MODULE__{} = type_def, name, optional_args \\ []) do
+  @spec with_scalar(t(), String.t(), [{:description, String.t()}]) :: Dagger.TypeDef.t()
+  def with_scalar(%__MODULE__{} = type_def, name, optional_args \\ []) when is_binary(name) do
     query_builder =
       type_def.query_builder
       |> QB.select("withScalar", name: name, description: optional_args[:description])

@@ -10,16 +10,15 @@ defmodule Dagger.Client do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
-  initialize an address to load directories, containers, secrets or other object types.
+  Resolve external references only.
   """
   @spec address(t(), String.t()) :: Dagger.Address.t()
-  def address(%__MODULE__{} = client, value) do
+  def address(%__MODULE__{} = client, value) when is_binary(value) do
     query_builder =
       client.query_builder |> QB.select("address", value: value)
 
@@ -30,14 +29,34 @@ defmodule Dagger.Client do
   end
 
   @doc """
+  Creates a file from arbitrary binary contents.
+  """
+  @spec blob(t(), String.t(), Dagger.Bytes.t(), [{:permissions, integer()}]) :: Dagger.File.t()
+  def blob(%__MODULE__{} = client, name, contents, optional_args \\ [])
+      when is_binary(name) and is_binary(contents) do
+    query_builder =
+      client.query_builder
+      |> QB.select("blob",
+        name: name,
+        contents: contents,
+        permissions: optional_args[:permissions]
+      )
+
+    %Dagger.File{
+      query_builder: query_builder,
+      client: client.client
+    }
+  end
+
+  @doc """
   Constructs a cache volume for a given cache key.
   """
   @spec cache_volume(t(), String.t(), [
-          {:source, Dagger.Directory.t() | nil},
-          {:sharing, Dagger.CacheSharingMode.t() | nil},
-          {:owner, String.t() | nil}
+          {:source, Dagger.Directory.t()},
+          {:sharing, Dagger.CacheSharingMode.t()},
+          {:owner, String.t()}
         ]) :: Dagger.CacheVolume.t()
-  def cache_volume(%__MODULE__{} = client, key, optional_args \\ []) do
+  def cache_volume(%__MODULE__{} = client, key, optional_args \\ []) when is_binary(key) do
     query_builder =
       client.query_builder
       |> QB.select("cacheVolume",
@@ -86,7 +105,7 @@ defmodule Dagger.Client do
 
   To pull an image, follow up with the "from" function.
   """
-  @spec container(t(), [{:platform, Dagger.Platform.t() | nil}]) :: Dagger.Container.t()
+  @spec container(t(), [{:platform, Dagger.Platform.t()}]) :: Dagger.Container.t()
   def container(%__MODULE__{} = client, optional_args \\ []) do
     query_builder =
       client.query_builder |> QB.select("container", platform: optional_args[:platform])
@@ -142,12 +161,21 @@ defmodule Dagger.Client do
   end
 
   @doc """
+  The current UTC time in RFC3339 format. Never cached.
+  """
+  @spec current_timestamp(t()) :: {:ok, String.t()} | {:error, term()}
+  def current_timestamp(%__MODULE__{} = client) do
+    query_builder =
+      client.query_builder |> QB.select("currentTimestamp")
+
+    Client.execute(client.client, query_builder)
+  end
+
+  @doc """
   The TypeDef representations of the objects currently being served in the session.
   """
-  @spec current_type_defs(t(), [
-          {:return_all_types, boolean() | nil},
-          {:hide_core, boolean() | nil}
-        ]) :: {:ok, [Dagger.TypeDef.t()]} | {:error, term()}
+  @spec current_type_defs(t(), [{:return_all_types, boolean()}, {:hide_core, boolean()}]) ::
+          {:ok, [Dagger.TypeDef.t()]} | {:error, term()}
   def current_type_defs(%__MODULE__{} = client, optional_args \\ []) do
     query_builder =
       client.query_builder
@@ -169,24 +197,6 @@ defmodule Dagger.Client do
          }
        end}
     end
-  end
-
-  @doc """
-  Detect and return the current workspace.
-
-  > #### Experimental {: .warning}
-  >
-  > "Highly experimental API extracted from a more ambitious workspace implementation."
-  """
-  @spec current_workspace(t()) :: Dagger.Workspace.t()
-  def current_workspace(%__MODULE__{} = client) do
-    query_builder =
-      client.query_builder |> QB.select("currentWorkspace")
-
-    %Dagger.Workspace{
-      query_builder: query_builder,
-      client: client.client
-    }
   end
 
   @doc """
@@ -215,38 +225,9 @@ defmodule Dagger.Client do
   end
 
   @doc """
-  The Dagger engine container configuration and state
-  """
-  @spec engine(t()) :: Dagger.Engine.t()
-  def engine(%__MODULE__{} = client) do
-    query_builder =
-      client.query_builder |> QB.select("engine")
-
-    %Dagger.Engine{
-      query_builder: query_builder,
-      client: client.client
-    }
-  end
-
-  @doc """
-  Constructs an engine-managed volume backed by operator-provided storage beneath the configured engine state root.
-  """
-  @spec engine_volume(t(), String.t(), [{:subdir, String.t() | nil}]) :: Dagger.Volume.t()
-  def engine_volume(%__MODULE__{} = client, name, optional_args \\ []) do
-    query_builder =
-      client.query_builder
-      |> QB.select("engineVolume", name: name, subdir: optional_args[:subdir])
-
-    %Dagger.Volume{
-      query_builder: query_builder,
-      client: client.client
-    }
-  end
-
-  @doc """
   Initialize an environment file
   """
-  @spec env_file(t(), [{:expand, boolean() | nil}]) :: Dagger.EnvFile.t()
+  @spec env_file(t(), [{:expand, boolean()}]) :: Dagger.EnvFile.t()
   def env_file(%__MODULE__{} = client, optional_args \\ []) do
     query_builder =
       client.query_builder |> QB.select("envFile", expand: optional_args[:expand])
@@ -261,7 +242,7 @@ defmodule Dagger.Client do
   Create a new error.
   """
   @spec error(t(), String.t()) :: Dagger.Error.t()
-  def error(%__MODULE__{} = client, message) do
+  def error(%__MODULE__{} = client, message) when is_binary(message) do
     query_builder =
       client.query_builder |> QB.select("error", message: message)
 
@@ -274,8 +255,9 @@ defmodule Dagger.Client do
   @doc """
   Creates a file with the specified contents.
   """
-  @spec file(t(), String.t(), String.t(), [{:permissions, integer() | nil}]) :: Dagger.File.t()
-  def file(%__MODULE__{} = client, name, contents, optional_args \\ []) do
+  @spec file(t(), String.t(), String.t(), [{:permissions, integer()}]) :: Dagger.File.t()
+  def file(%__MODULE__{} = client, name, contents, optional_args \\ [])
+      when is_binary(name) and is_binary(contents) do
     query_builder =
       client.query_builder
       |> QB.select("file",
@@ -294,7 +276,8 @@ defmodule Dagger.Client do
   Creates a function.
   """
   @spec function(t(), String.t(), Dagger.TypeDef.t()) :: Dagger.Function.t()
-  def function(%__MODULE__{} = client, name, return_type) do
+  def function(%__MODULE__{} = client, name, %Dagger.TypeDef{} = return_type)
+      when is_binary(name) do
     query_builder =
       client.query_builder
       |> QB.select("function", name: name, returnType: Dagger.ID.id!(return_type))
@@ -309,7 +292,7 @@ defmodule Dagger.Client do
   Create a code generation result, given a directory containing the generated code.
   """
   @spec generated_code(t(), Dagger.Directory.t()) :: Dagger.GeneratedCode.t()
-  def generated_code(%__MODULE__{} = client, code) do
+  def generated_code(%__MODULE__{} = client, %Dagger.Directory{} = code) do
     query_builder =
       client.query_builder |> QB.select("generatedCode", code: Dagger.ID.id!(code))
 
@@ -323,15 +306,15 @@ defmodule Dagger.Client do
   Queries a Git repository.
   """
   @spec git(t(), String.t(), [
-          {:keep_git_dir, boolean() | nil},
-          {:ssh_known_hosts, String.t() | nil},
-          {:ssh_auth_socket, Dagger.Socket.t() | nil},
-          {:http_auth_username, String.t() | nil},
-          {:http_auth_token, Dagger.Secret.t() | nil},
-          {:http_auth_header, Dagger.Secret.t() | nil},
-          {:experimental_service_host, Dagger.Service.t() | nil}
+          {:keep_git_dir, boolean()},
+          {:ssh_known_hosts, String.t()},
+          {:ssh_auth_socket, Dagger.Socket.t()},
+          {:http_auth_username, String.t()},
+          {:http_auth_token, Dagger.Secret.t()},
+          {:http_auth_header, Dagger.Secret.t()},
+          {:experimental_service_host, Dagger.Service.t()}
         ]) :: Dagger.GitRepository.t()
-  def git(%__MODULE__{} = client, url, optional_args \\ []) do
+  def git(%__MODULE__{} = client, url, optional_args \\ []) when is_binary(url) do
     query_builder =
       client.query_builder
       |> QB.select("git",
@@ -368,30 +351,16 @@ defmodule Dagger.Client do
   end
 
   @doc """
-  Queries the host environment.
-  """
-  @spec host(t()) :: Dagger.Host.t()
-  def host(%__MODULE__{} = client) do
-    query_builder =
-      client.query_builder |> QB.select("host")
-
-    %Dagger.Host{
-      query_builder: query_builder,
-      client: client.client
-    }
-  end
-
-  @doc """
   Returns a file containing an http remote url content.
   """
   @spec http(t(), String.t(), [
-          {:name, String.t() | nil},
-          {:permissions, integer() | nil},
-          {:checksum, String.t() | nil},
-          {:auth_header, Dagger.Secret.t() | nil},
-          {:experimental_service_host, Dagger.Service.t() | nil}
+          {:name, String.t()},
+          {:permissions, integer()},
+          {:checksum, String.t()},
+          {:auth_header, Dagger.Secret.t()},
+          {:experimental_service_host, Dagger.Service.t()}
         ]) :: Dagger.File.t()
-  def http(%__MODULE__{} = client, url, optional_args \\ []) do
+  def http(%__MODULE__{} = client, url, optional_args \\ []) when is_binary(url) do
     query_builder =
       client.query_builder
       |> QB.select("http",
@@ -447,15 +416,35 @@ defmodule Dagger.Client do
 
   > #### Experimental {: .warning}
   >
-  > "LLM support is not yet stabilized"
+  > LLM support is not yet stabilized
   """
-  @spec llm(t(), [{:model, String.t() | nil}, {:provider, String.t() | nil}]) :: Dagger.LLM.t()
+  @spec llm(t(), [{:model, String.t()}, {:provider, String.t()}]) :: Dagger.LLM.t()
   def llm(%__MODULE__{} = client, optional_args \\ []) do
     query_builder =
       client.query_builder
       |> QB.select("llm", model: optional_args[:model], provider: optional_args[:provider])
 
     %Dagger.LLM{
+      query_builder: query_builder,
+      client: client.client
+    }
+  end
+
+  @doc """
+  Start an empty run of text and media content, independent of any conversation.
+
+  Add blocks with withText, withFile, and withData. A function exposed as an LLM tool can return the content to give the model text and media as the tool's result, e.g. a caption and a screenshot for the model to look at.
+
+  > #### Experimental {: .warning}
+  >
+  > LLM support is not yet stabilized
+  """
+  @spec llm_content(t()) :: Dagger.LLMContent.t()
+  def llm_content(%__MODULE__{} = client) do
+    query_builder =
+      client.query_builder |> QB.select("llmContent")
+
+    %Dagger.LLMContent{
       query_builder: query_builder,
       client: client.client
     }
@@ -479,16 +468,19 @@ defmodule Dagger.Client do
   Create a new module source instance from a source ref string
   """
   @spec module_source(t(), String.t(), [
-          {:ref_pin, String.t() | nil},
-          {:disable_find_up, boolean() | nil},
-          {:allow_not_exists, boolean() | nil},
-          {:require_kind, Dagger.ModuleSourceKind.t() | nil}
+          {:version, String.t()},
+          {:ref_pin, String.t()},
+          {:disable_find_up, boolean()},
+          {:allow_not_exists, boolean()},
+          {:require_kind, Dagger.ModuleSourceKind.t()}
         ]) :: Dagger.ModuleSource.t()
-  def module_source(%__MODULE__{} = client, ref_string, optional_args \\ []) do
+  def module_source(%__MODULE__{} = client, ref_string, optional_args \\ [])
+      when is_binary(ref_string) do
     query_builder =
       client.query_builder
       |> QB.select("moduleSource",
         refString: ref_string,
+        version: optional_args[:version],
         refPin: optional_args[:ref_pin],
         disableFindUp: optional_args[:disable_find_up],
         allowNotExists: optional_args[:allow_not_exists],
@@ -502,10 +494,28 @@ defmodule Dagger.Client do
   end
 
   @doc """
+  The engine's identifier naming rules at an engine version.
+
+  > #### Experimental {: .warning}
+  >
+  > Identifier casing APIs are likely to change.
+  """
+  @spec naming(t(), [{:version, String.t()}]) :: Dagger.Naming.t()
+  def naming(%__MODULE__{} = client, optional_args \\ []) do
+    query_builder =
+      client.query_builder |> QB.select("naming", version: optional_args[:version])
+
+    %Dagger.Naming{
+      query_builder: query_builder,
+      client: client.client
+    }
+  end
+
+  @doc """
   Load any object by its ID.
   """
   @spec node(t(), String.t()) :: Dagger.Node.t() | nil
-  def node(%__MODULE__{} = client, id) do
+  def node(%__MODULE__{} = client, id) when is_binary(id) do
     query_builder =
       client.query_builder |> QB.select("node", id: id)
 
@@ -519,7 +529,7 @@ defmodule Dagger.Client do
   Load a GraphQL introspection schema for merging.
   """
   @spec schema(t(), Dagger.JSON.t()) :: Dagger.Schema.t()
-  def schema(%__MODULE__{} = client, json) do
+  def schema(%__MODULE__{} = client, json) when is_binary(json) do
     query_builder =
       client.query_builder |> QB.select("schema", json: json)
 
@@ -532,8 +542,8 @@ defmodule Dagger.Client do
   @doc """
   Creates a new secret.
   """
-  @spec secret(t(), String.t(), [{:cache_key, String.t() | nil}]) :: Dagger.Secret.t()
-  def secret(%__MODULE__{} = client, uri, optional_args \\ []) do
+  @spec secret(t(), String.t(), [{:cache_key, String.t()}]) :: Dagger.Secret.t()
+  def secret(%__MODULE__{} = client, uri, optional_args \\ []) when is_binary(uri) do
     query_builder =
       client.query_builder |> QB.select("secret", uri: uri, cacheKey: optional_args[:cache_key])
 
@@ -544,12 +554,31 @@ defmodule Dagger.Client do
   end
 
   @doc """
+  Load the module at the given address and serve its API in the current session.
+
+  A local address resolves against the caller's workspace, so a generated client can serve the module it is bound to without reaching for the workspace itself.
+  """
+  @spec serve_module(t(), String.t(), [{:ref_pin, String.t()}]) :: :ok | {:error, term()}
+  def serve_module(%__MODULE__{} = client, address, optional_args \\ [])
+      when is_binary(address) do
+    query_builder =
+      client.query_builder
+      |> QB.select("serveModule", address: address, refPin: optional_args[:ref_pin])
+
+    case Client.execute(client.client, query_builder) do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  @doc """
   Sets a secret given a user defined name to its plaintext and returns the secret.
 
   The plaintext value is limited to a size of 128000 bytes.
   """
   @spec set_secret(t(), String.t(), String.t()) :: Dagger.Secret.t()
-  def set_secret(%__MODULE__{} = client, name, plaintext) do
+  def set_secret(%__MODULE__{} = client, name, plaintext)
+      when is_binary(name) and is_binary(plaintext) do
     query_builder =
       client.query_builder |> QB.select("setSecret", name: name, plaintext: plaintext)
 
@@ -563,47 +592,13 @@ defmodule Dagger.Client do
   Creates source map metadata.
   """
   @spec source_map(t(), String.t(), integer(), integer()) :: Dagger.SourceMap.t()
-  def source_map(%__MODULE__{} = client, filename, line, column) do
+  def source_map(%__MODULE__{} = client, filename, line, column)
+      when is_binary(filename) and is_integer(line) and is_integer(column) do
     query_builder =
       client.query_builder
       |> QB.select("sourceMap", filename: filename, line: line, column: column)
 
     %Dagger.SourceMap{
-      query_builder: query_builder,
-      client: client.client
-    }
-  end
-
-  @doc """
-  Constructs an SSHFS volume.
-  """
-  @spec sshfs_volume(t(), String.t(), Dagger.Secret.t(), [
-          {:known_hosts, Dagger.Secret.t() | nil},
-          {:cache_key, String.t() | nil},
-          {:insecure_skip_host_key_check, boolean() | nil},
-          {:experimental_service_host, Dagger.Service.t() | nil}
-        ]) :: Dagger.Volume.t()
-  def sshfs_volume(%__MODULE__{} = client, endpoint, private_key, optional_args \\ []) do
-    query_builder =
-      client.query_builder
-      |> QB.select("sshfsVolume",
-        endpoint: endpoint,
-        privateKey: Dagger.ID.id!(private_key),
-        knownHosts:
-          if(optional_args[:known_hosts],
-            do: Dagger.ID.id!(optional_args[:known_hosts]),
-            else: nil
-          ),
-        cacheKey: optional_args[:cache_key],
-        insecureSkipHostKeyCheck: optional_args[:insecure_skip_host_key_check],
-        experimentalServiceHost:
-          if(optional_args[:experimental_service_host],
-            do: Dagger.ID.id!(optional_args[:experimental_service_host]),
-            else: nil
-          )
-      )
-
-    %Dagger.Volume{
       query_builder: query_builder,
       client: client.client
     }

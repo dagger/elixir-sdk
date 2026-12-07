@@ -10,10 +10,9 @@ defmodule Dagger.GeneratedCode do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   The directory containing the generated code.
@@ -66,9 +65,9 @@ defmodule Dagger.GeneratedCode do
   Set the list of paths to mark generated in version control.
   """
   @spec with_vcs_generated_paths(t(), [String.t()]) :: Dagger.GeneratedCode.t()
-  def with_vcs_generated_paths(%__MODULE__{} = generated_code, paths) do
+  def with_vcs_generated_paths(%__MODULE__{} = generated_code, paths) when is_list(paths) do
     query_builder =
-      generated_code.query_builder |> QB.select("withVCSGeneratedPaths", paths: paths)
+      generated_code.query_builder |> QB.select("withVcsGeneratedPaths", paths: paths)
 
     %Dagger.GeneratedCode{
       query_builder: query_builder,
@@ -80,9 +79,9 @@ defmodule Dagger.GeneratedCode do
   Set the list of paths to ignore in version control.
   """
   @spec with_vcs_ignored_paths(t(), [String.t()]) :: Dagger.GeneratedCode.t()
-  def with_vcs_ignored_paths(%__MODULE__{} = generated_code, paths) do
+  def with_vcs_ignored_paths(%__MODULE__{} = generated_code, paths) when is_list(paths) do
     query_builder =
-      generated_code.query_builder |> QB.select("withVCSIgnoredPaths", paths: paths)
+      generated_code.query_builder |> QB.select("withVcsIgnoredPaths", paths: paths)
 
     %Dagger.GeneratedCode{
       query_builder: query_builder,

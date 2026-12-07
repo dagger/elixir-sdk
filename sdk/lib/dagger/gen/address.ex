@@ -10,18 +10,17 @@ defmodule Dagger.Address do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Load a container from the address.
   """
-  @spec container(t()) :: Dagger.Container.t()
-  def container(%__MODULE__{} = address) do
+  @spec container(t(), [{:no_lock, boolean()}]) :: Dagger.Container.t()
+  def container(%__MODULE__{} = address, optional_args \\ []) do
     query_builder =
-      address.query_builder |> QB.select("container")
+      address.query_builder |> QB.select("container", noLock: optional_args[:no_lock])
 
     %Dagger.Container{
       query_builder: query_builder,
@@ -35,8 +34,9 @@ defmodule Dagger.Address do
   @spec directory(t(), [
           {:exclude, [String.t()]},
           {:include, [String.t()]},
-          {:gitignore, boolean() | nil},
-          {:no_cache, boolean() | nil}
+          {:gitignore, boolean()},
+          {:no_cache, boolean()},
+          {:no_lock, boolean()}
         ]) :: Dagger.Directory.t()
   def directory(%__MODULE__{} = address, optional_args \\ []) do
     query_builder =
@@ -45,7 +45,8 @@ defmodule Dagger.Address do
         exclude: optional_args[:exclude],
         include: optional_args[:include],
         gitignore: optional_args[:gitignore],
-        noCache: optional_args[:no_cache]
+        noCache: optional_args[:no_cache],
+        noLock: optional_args[:no_lock]
       )
 
     %Dagger.Directory{
@@ -60,8 +61,9 @@ defmodule Dagger.Address do
   @spec file(t(), [
           {:exclude, [String.t()]},
           {:include, [String.t()]},
-          {:gitignore, boolean() | nil},
-          {:no_cache, boolean() | nil}
+          {:gitignore, boolean()},
+          {:no_cache, boolean()},
+          {:no_lock, boolean()}
         ]) :: Dagger.File.t()
   def file(%__MODULE__{} = address, optional_args \\ []) do
     query_builder =
@@ -70,7 +72,8 @@ defmodule Dagger.Address do
         exclude: optional_args[:exclude],
         include: optional_args[:include],
         gitignore: optional_args[:gitignore],
-        noCache: optional_args[:no_cache]
+        noCache: optional_args[:no_cache],
+        noLock: optional_args[:no_lock]
       )
 
     %Dagger.File{
@@ -82,10 +85,10 @@ defmodule Dagger.Address do
   @doc """
   Load a git ref (branch, tag or commit) from the address.
   """
-  @spec git_ref(t()) :: Dagger.GitRef.t()
-  def git_ref(%__MODULE__{} = address) do
+  @spec git_ref(t(), [{:no_lock, boolean()}]) :: Dagger.GitRef.t()
+  def git_ref(%__MODULE__{} = address, optional_args \\ []) do
     query_builder =
-      address.query_builder |> QB.select("gitRef")
+      address.query_builder |> QB.select("gitRef", noLock: optional_args[:no_lock])
 
     %Dagger.GitRef{
       query_builder: query_builder,
@@ -172,14 +175,14 @@ defmodule Dagger.Address do
   end
 
   @doc """
-  Load a volume from the address.
+  Load a workspace from a module reference.
   """
-  @spec volume(t()) :: Dagger.Volume.t()
-  def volume(%__MODULE__{} = address) do
+  @spec workspace(t()) :: Dagger.Workspace.t()
+  def workspace(%__MODULE__{} = address) do
     query_builder =
-      address.query_builder |> QB.select("volume")
+      address.query_builder |> QB.select("workspace")
 
-    %Dagger.Volume{
+    %Dagger.Workspace{
       query_builder: query_builder,
       client: address.client
     }

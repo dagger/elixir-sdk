@@ -9,12 +9,30 @@ defmodule Dagger.LLMContentBlockInput do
   @type t() :: %__MODULE__{
           arguments: Dagger.JSON.t() | nil,
           call_id: String.t() | nil,
+          content: [Dagger.LLMContentBlockInput.t()],
+          data: Dagger.Bytes.t() | nil,
           errored: boolean() | nil,
+          file: Dagger.File.t() | nil,
           kind: Dagger.LLMContentBlockKind.t(),
+          mime_type: String.t() | nil,
           signature: String.t() | nil,
           text: String.t() | nil,
           tool_name: String.t() | nil
         }
 
-  defstruct [:arguments, :call_id, :errored, :kind, :signature, :text, :tool_name]
+  @enforce_keys [:kind]
+
+  defstruct [
+    :arguments,
+    :call_id,
+    :content,
+    :data,
+    :errored,
+    :file,
+    :kind,
+    :mime_type,
+    :signature,
+    :text,
+    :tool_name
+  ]
 end

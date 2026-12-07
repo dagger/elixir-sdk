@@ -10,15 +10,30 @@ defmodule Dagger.GitRef do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
+
+  @doc """
+  Return this ref's repository with HEAD pinned to the selected commit.
+
+  Preserves the original repository backend, connection information, and other refs. Does not modify a branch or checkout, or prune history.
+  """
+  @spec as_repository(t()) :: Dagger.GitRepository.t()
+  def as_repository(%__MODULE__{} = git_ref) do
+    query_builder =
+      git_ref.query_builder |> QB.select("asRepository")
+
+    %Dagger.GitRepository{
+      query_builder: query_builder,
+      client: git_ref.client
+    }
+  end
 
   @doc """
   Creates a synthetic workspace from this git ref.
   """
-  @spec as_workspace(t(), [{:cwd, String.t() | nil}]) :: Dagger.Workspace.t()
+  @spec as_workspace(t(), [{:cwd, String.t()}]) :: Dagger.Workspace.t()
   def as_workspace(%__MODULE__{} = git_ref, optional_args \\ []) do
     query_builder =
       git_ref.query_builder |> QB.select("asWorkspace", cwd: optional_args[:cwd])
@@ -30,7 +45,7 @@ defmodule Dagger.GitRef do
   end
 
   @deprecated """
-  Use \\"commitSHA\\" instead.
+  Use "commitSha" instead.
   """
   @doc """
   The resolved commit id at this ref.
@@ -49,7 +64,7 @@ defmodule Dagger.GitRef do
   @spec commit_sha(t()) :: {:ok, String.t()} | {:error, term()}
   def commit_sha(%__MODULE__{} = git_ref) do
     query_builder =
-      git_ref.query_builder |> QB.select("commitSHA")
+      git_ref.query_builder |> QB.select("commitSha")
 
     Client.execute(git_ref.client, query_builder)
   end
@@ -58,7 +73,7 @@ defmodule Dagger.GitRef do
   Find the best common ancestor between this ref and another ref.
   """
   @spec common_ancestor(t(), Dagger.GitRef.t()) :: Dagger.GitRef.t()
-  def common_ancestor(%__MODULE__{} = git_ref, other) do
+  def common_ancestor(%__MODULE__{} = git_ref, %Dagger.GitRef{} = other) do
     query_builder =
       git_ref.query_builder |> QB.select("commonAncestor", other: Dagger.ID.id!(other))
 
@@ -66,6 +81,19 @@ defmodule Dagger.GitRef do
       query_builder: query_builder,
       client: git_ref.client
     }
+  end
+
+  @doc """
+  Return true when the other ref's commit equals this commit or is an ancestor of it.
+
+  Compares commit history across branches, tags and detached refs. Incomplete or unavailable history is an error.
+  """
+  @spec contains(t(), Dagger.GitRef.t()) :: {:ok, boolean()} | {:error, term()}
+  def contains(%__MODULE__{} = git_ref, %Dagger.GitRef{} = other) do
+    query_builder =
+      git_ref.query_builder |> QB.select("contains", other: Dagger.ID.id!(other))
+
+    Client.execute(git_ref.client, query_builder)
   end
 
   @doc """
@@ -82,11 +110,8 @@ defmodule Dagger.GitRef do
   @doc """
   Commits reachable from this ref, newest first, starting with the commit this ref resolves to.
   """
-  @spec log(t(), [
-          {:limit, integer() | nil},
-          {:paths, [String.t()]},
-          {:base, Dagger.GitRef.t() | nil}
-        ]) :: {:ok, [Dagger.GitCommit.t()]} | {:error, term()}
+  @spec log(t(), [{:limit, integer()}, {:paths, [String.t()]}, {:base, Dagger.GitRef.t()}]) ::
+          {:ok, [Dagger.GitCommit.t()]} | {:error, term()}
   def log(%__MODULE__{} = git_ref, optional_args \\ []) do
     query_builder =
       git_ref.query_builder
@@ -122,8 +147,37 @@ defmodule Dagger.GitRef do
     Client.execute(git_ref.client, query_builder)
   end
 
+  @doc """
+  Push this ref's commit and history to a remote repository using the destination's credentials.
+
+  The source can come from a remote repository or an engine-side Git repository. To publish a workspace's commits, use Workspace.git.head.push. Pushing does not modify the calling client's checkout, and checkout hooks do not run.
+
+  A missing remote ref is created. Without a lease, Git's normal non-force rules apply. Each invocation performs a push; loading the returned receipt does not push again.
+  """
+  @spec push(t(), [
+          {:to, Dagger.GitRepository.t()},
+          {:remote, String.t()},
+          {:branch, String.t()},
+          {:expected_remote_sha, String.t()}
+        ]) :: Dagger.GitPushResult.t()
+  def push(%__MODULE__{} = git_ref, optional_args \\ []) do
+    query_builder =
+      git_ref.query_builder
+      |> QB.select("push",
+        to: if(optional_args[:to], do: Dagger.ID.id!(optional_args[:to]), else: nil),
+        remote: optional_args[:remote],
+        branch: optional_args[:branch],
+        expectedRemoteSha: optional_args[:expected_remote_sha]
+      )
+
+    %Dagger.GitPushResult{
+      query_builder: query_builder,
+      client: git_ref.client
+    }
+  end
+
   @deprecated """
-  Use \\"name\\" instead.
+  Use "name" instead.
   """
   @doc """
   The resolved ref name at this ref.
@@ -153,11 +207,8 @@ defmodule Dagger.GitRef do
   @doc """
   The filesystem tree at this ref.
   """
-  @spec tree(t(), [
-          {:discard_git_dir, boolean() | nil},
-          {:depth, integer() | nil},
-          {:include_tags, boolean() | nil}
-        ]) :: Dagger.Directory.t()
+  @spec tree(t(), [{:discard_git_dir, boolean()}, {:depth, integer()}, {:include_tags, boolean()}]) ::
+          Dagger.Directory.t()
   def tree(%__MODULE__{} = git_ref, optional_args \\ []) do
     query_builder =
       git_ref.query_builder
@@ -168,6 +219,52 @@ defmodule Dagger.GitRef do
       )
 
     %Dagger.Directory{
+      query_builder: query_builder,
+      client: git_ref.client
+    }
+  end
+
+  @doc """
+  Create a single-parent commit on this ref by applying a changeset's edits.
+
+  Three-way merges the changeset against this ref's tree, using its before snapshot as the base. Preserves compatible parent edits and fails on conflicts. Does not modify the input repository or host checkout.
+
+  Identity and dates are explicit; neither client Git configuration nor the current clock is consulted.
+  """
+  @spec with_commit(t(), Dagger.Changeset.t(), String.t(), String.t(), String.t(), String.t(), [
+          {:committer_name, String.t()},
+          {:committer_email, String.t()},
+          {:committer_date, String.t()},
+          {:allow_empty, boolean()},
+          {:signoff, boolean()}
+        ]) :: Dagger.GitRef.t()
+  def with_commit(
+        %__MODULE__{} = git_ref,
+        %Dagger.Changeset{} = changes,
+        message,
+        date,
+        author_name,
+        author_email,
+        optional_args \\ []
+      )
+      when is_binary(message) and is_binary(date) and is_binary(author_name) and
+             is_binary(author_email) do
+    query_builder =
+      git_ref.query_builder
+      |> QB.select("withCommit",
+        changes: Dagger.ID.id!(changes),
+        message: message,
+        date: date,
+        authorName: author_name,
+        authorEmail: author_email,
+        committerName: optional_args[:committer_name],
+        committerEmail: optional_args[:committer_email],
+        committerDate: optional_args[:committer_date],
+        allowEmpty: optional_args[:allow_empty],
+        signoff: optional_args[:signoff]
+      )
+
+    %Dagger.GitRef{
       query_builder: query_builder,
       client: git_ref.client
     }

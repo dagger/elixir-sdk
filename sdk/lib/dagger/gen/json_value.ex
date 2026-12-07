@@ -10,10 +10,9 @@ defmodule Dagger.JSONValue do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Decode an array from json
@@ -73,7 +72,7 @@ defmodule Dagger.JSONValue do
   @doc """
   Return the value encoded as json
   """
-  @spec contents(t(), [{:pretty, boolean() | nil}, {:indent, String.t() | nil}]) ::
+  @spec contents(t(), [{:pretty, boolean()}, {:indent, String.t()}]) ::
           {:ok, Dagger.JSON.t()} | {:error, term()}
   def contents(%__MODULE__{} = json_value, optional_args \\ []) do
     query_builder =
@@ -87,7 +86,7 @@ defmodule Dagger.JSONValue do
   Lookup the field at the given path, and return its value.
   """
   @spec field(t(), [String.t()]) :: Dagger.JSONValue.t()
-  def field(%__MODULE__{} = json_value, path) do
+  def field(%__MODULE__{} = json_value, path) when is_list(path) do
     query_builder =
       json_value.query_builder |> QB.select("field", path: path)
 
@@ -123,7 +122,7 @@ defmodule Dagger.JSONValue do
   Encode a boolean to json
   """
   @spec new_boolean(t(), boolean()) :: Dagger.JSONValue.t()
-  def new_boolean(%__MODULE__{} = json_value, value) do
+  def new_boolean(%__MODULE__{} = json_value, value) when is_boolean(value) do
     query_builder =
       json_value.query_builder |> QB.select("newBoolean", value: value)
 
@@ -137,7 +136,7 @@ defmodule Dagger.JSONValue do
   Encode an integer to json
   """
   @spec new_integer(t(), integer()) :: Dagger.JSONValue.t()
-  def new_integer(%__MODULE__{} = json_value, value) do
+  def new_integer(%__MODULE__{} = json_value, value) when is_integer(value) do
     query_builder =
       json_value.query_builder |> QB.select("newInteger", value: value)
 
@@ -151,7 +150,7 @@ defmodule Dagger.JSONValue do
   Encode a string to json
   """
   @spec new_string(t(), String.t()) :: Dagger.JSONValue.t()
-  def new_string(%__MODULE__{} = json_value, value) do
+  def new_string(%__MODULE__{} = json_value, value) when is_binary(value) do
     query_builder =
       json_value.query_builder |> QB.select("newString", value: value)
 
@@ -165,7 +164,7 @@ defmodule Dagger.JSONValue do
   Return a new json value, decoded from the given content
   """
   @spec with_contents(t(), Dagger.JSON.t()) :: Dagger.JSONValue.t()
-  def with_contents(%__MODULE__{} = json_value, contents) do
+  def with_contents(%__MODULE__{} = json_value, contents) when is_binary(contents) do
     query_builder =
       json_value.query_builder |> QB.select("withContents", contents: contents)
 
@@ -179,7 +178,8 @@ defmodule Dagger.JSONValue do
   Set a new field at the given path
   """
   @spec with_field(t(), [String.t()], Dagger.JSONValue.t()) :: Dagger.JSONValue.t()
-  def with_field(%__MODULE__{} = json_value, path, value) do
+  def with_field(%__MODULE__{} = json_value, path, %Dagger.JSONValue{} = value)
+      when is_list(path) do
     query_builder =
       json_value.query_builder |> QB.select("withField", path: path, value: Dagger.ID.id!(value))
 

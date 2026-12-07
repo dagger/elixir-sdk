@@ -13,7 +13,7 @@ defmodule Dagger.Service do
   @derive Dagger.Sync
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Retrieves an endpoint that clients can use to reach this container.
@@ -22,7 +22,7 @@ defmodule Dagger.Service do
 
   If a scheme is specified, a URL is returned. Otherwise, a host:port pair is returned.
   """
-  @spec endpoint(t(), [{:port, integer() | nil}, {:scheme, String.t() | nil}]) ::
+  @spec endpoint(t(), [{:port, integer()}, {:scheme, String.t()}]) ::
           {:ok, String.t()} | {:error, term()}
   def endpoint(%__MODULE__{} = service, optional_args \\ []) do
     query_builder =
@@ -57,10 +57,12 @@ defmodule Dagger.Service do
   @doc """
   Retrieves the list of ports provided by the service.
   """
-  @spec ports(t()) :: {:ok, [Dagger.Port.t()]} | {:error, term()}
-  def ports(%__MODULE__{} = service) do
+  @spec ports(t(), [{:declared, boolean()}]) :: {:ok, [Dagger.Port.t()]} | {:error, term()}
+  def ports(%__MODULE__{} = service, optional_args \\ []) do
     query_builder =
-      service.query_builder |> QB.select("ports") |> QB.select_fields(["id"])
+      service.query_builder
+      |> QB.select("ports", declared: optional_args[:declared])
+      |> QB.select_fields(["id"])
 
     with {:ok, items} <- Client.execute(service.client, query_builder) do
       {:ok,
@@ -101,7 +103,7 @@ defmodule Dagger.Service do
   @doc """
   Stop the service.
   """
-  @spec stop(t(), [{:kill, boolean() | nil}]) :: {:ok, Dagger.Service.t()} | {:error, term()}
+  @spec stop(t(), [{:kill, boolean()}]) :: {:ok, Dagger.Service.t()} | {:error, term()}
   def stop(%__MODULE__{} = service, optional_args \\ []) do
     query_builder =
       service.query_builder |> QB.select("stop", kill: optional_args[:kill])
@@ -152,7 +154,7 @@ defmodule Dagger.Service do
   @doc """
   Creates a tunnel that forwards traffic from the caller's network to this service.
   """
-  @spec up(t(), [{:ports, [Dagger.PortForward.t()]}, {:random, boolean() | nil}]) ::
+  @spec up(t(), [{:ports, [Dagger.PortForward.t()]}, {:random, boolean()}]) ::
           :ok | {:error, term()}
   def up(%__MODULE__{} = service, optional_args \\ []) do
     query_builder =
@@ -169,7 +171,7 @@ defmodule Dagger.Service do
   Configures a hostname which can be used by clients within the session to reach this container.
   """
   @spec with_hostname(t(), String.t()) :: Dagger.Service.t()
-  def with_hostname(%__MODULE__{} = service, hostname) do
+  def with_hostname(%__MODULE__{} = service, hostname) when is_binary(hostname) do
     query_builder =
       service.query_builder |> QB.select("withHostname", hostname: hostname)
 

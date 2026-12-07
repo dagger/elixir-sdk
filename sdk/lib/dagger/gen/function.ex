@@ -12,10 +12,9 @@ defmodule Dagger.Function do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Arguments accepted by the function, if any.
@@ -123,7 +122,11 @@ defmodule Dagger.Function do
   end
 
   @doc """
-  Returns the function with a flag indicating it is an agent middleware.
+  Returns the function with a flag indicating it is a source of expertise.
+
+  > #### Experimental {: .warning}
+  >
+  > Agent APIs are likely to change.
   """
   @spec with_agent(t()) :: Dagger.Function.t()
   def with_agent(%__MODULE__{} = function) do
@@ -140,15 +143,16 @@ defmodule Dagger.Function do
   Returns the function with the provided argument
   """
   @spec with_arg(t(), String.t(), Dagger.TypeDef.t(), [
-          {:description, String.t() | nil},
-          {:default_value, Dagger.JSON.t() | nil},
-          {:default_path, String.t() | nil},
+          {:description, String.t()},
+          {:default_value, Dagger.JSON.t()},
+          {:default_path, String.t()},
           {:ignore, [String.t()]},
-          {:source_map, Dagger.SourceMap.t() | nil},
-          {:deprecated, String.t() | nil},
-          {:default_address, String.t() | nil}
+          {:source_map, Dagger.SourceMap.t()},
+          {:deprecated, String.t()},
+          {:default_address, String.t()}
         ]) :: Dagger.Function.t()
-  def with_arg(%__MODULE__{} = function, name, type_def, optional_args \\ []) do
+  def with_arg(%__MODULE__{} = function, name, %Dagger.TypeDef{} = type_def, optional_args \\ [])
+      when is_binary(name) do
     query_builder =
       function.query_builder
       |> QB.select("withArg",
@@ -173,9 +177,10 @@ defmodule Dagger.Function do
   @doc """
   Returns the function updated to use the provided cache policy.
   """
-  @spec with_cache_policy(t(), Dagger.FunctionCachePolicy.t(), [{:time_to_live, String.t() | nil}]) ::
+  @spec with_cache_policy(t(), Dagger.FunctionCachePolicy.t(), [{:time_to_live, String.t()}]) ::
           Dagger.Function.t()
-  def with_cache_policy(%__MODULE__{} = function, policy, optional_args \\ []) do
+  def with_cache_policy(%__MODULE__{} = function, policy, optional_args \\ [])
+      when policy in [:DEFAULT, :PER_SESSION, :NEVER] do
     query_builder =
       function.query_builder
       |> QB.select("withCachePolicy", policy: policy, timeToLive: optional_args[:time_to_live])
@@ -203,7 +208,7 @@ defmodule Dagger.Function do
   @doc """
   Returns the function with the provided deprecation reason.
   """
-  @spec with_deprecated(t(), [{:reason, String.t() | nil}]) :: Dagger.Function.t()
+  @spec with_deprecated(t(), [{:reason, String.t()}]) :: Dagger.Function.t()
   def with_deprecated(%__MODULE__{} = function, optional_args \\ []) do
     query_builder =
       function.query_builder |> QB.select("withDeprecated", reason: optional_args[:reason])
@@ -218,7 +223,7 @@ defmodule Dagger.Function do
   Returns the function with the given doc string.
   """
   @spec with_description(t(), String.t()) :: Dagger.Function.t()
-  def with_description(%__MODULE__{} = function, description) do
+  def with_description(%__MODULE__{} = function, description) when is_binary(description) do
     query_builder =
       function.query_builder |> QB.select("withDescription", description: description)
 
@@ -246,7 +251,7 @@ defmodule Dagger.Function do
   Returns the function with the given source map.
   """
   @spec with_source_map(t(), Dagger.SourceMap.t()) :: Dagger.Function.t()
-  def with_source_map(%__MODULE__{} = function, source_map) do
+  def with_source_map(%__MODULE__{} = function, %Dagger.SourceMap{} = source_map) do
     query_builder =
       function.query_builder |> QB.select("withSourceMap", sourceMap: Dagger.ID.id!(source_map))
 

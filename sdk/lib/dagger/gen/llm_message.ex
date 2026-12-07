@@ -10,10 +10,9 @@ defmodule Dagger.LLMMessage do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   The message's content blocks, in the order the model produced them.
@@ -46,6 +45,26 @@ defmodule Dagger.LLMMessage do
       llm_message.query_builder |> QB.select("id")
 
     Client.execute(llm_message.client, query_builder)
+  end
+
+  @doc """
+  Who put this message on the record, when it arrived through an agent mailbox.
+
+  Null for the user's own prompts and for everything the model or tools produced.
+
+  > #### Experimental {: .warning}
+  >
+  > Agent APIs are likely to change.
+  """
+  @spec origin(t()) :: Dagger.LLMMessageOrigin.t() | nil
+  def origin(%__MODULE__{} = llm_message) do
+    query_builder =
+      llm_message.query_builder |> QB.select("origin")
+
+    %Dagger.LLMMessageOrigin{
+      query_builder: query_builder,
+      client: llm_message.client
+    }
   end
 
   @doc """

@@ -10,16 +10,14 @@ defmodule Dagger.GitCommit do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   The latest semver release tag reachable from this commit.
   """
-  @spec ancestor_release_tag(t(), [{:include_pre_release, boolean() | nil}]) ::
-          Dagger.GitRef.t() | nil
+  @spec ancestor_release_tag(t(), [{:include_pre_release, boolean()}]) :: Dagger.GitRef.t() | nil
   def ancestor_release_tag(%__MODULE__{} = git_commit, optional_args \\ []) do
     query_builder =
       git_commit.query_builder
@@ -62,6 +60,26 @@ defmodule Dagger.GitCommit do
       git_commit.query_builder |> QB.select("authoredDate")
 
     Client.execute(git_commit.client, query_builder)
+  end
+
+  @doc """
+  Returns the changes from the first parent to this commit, excluding Git metadata.
+
+  Root commits are compared with an empty tree. Merge commits are compared with their first parent, not a merge base.
+  """
+  @spec changes(t(), [{:against, Dagger.GitCommit.t()}]) :: Dagger.Changeset.t()
+  def changes(%__MODULE__{} = git_commit, optional_args \\ []) do
+    query_builder =
+      git_commit.query_builder
+      |> QB.select("changes",
+        against:
+          if(optional_args[:against], do: Dagger.ID.id!(optional_args[:against]), else: nil)
+      )
+
+    %Dagger.Changeset{
+      query_builder: query_builder,
+      client: git_commit.client
+    }
   end
 
   @doc """
@@ -155,7 +173,7 @@ defmodule Dagger.GitCommit do
   @doc """
   The latest semver release tag that points directly at this commit.
   """
-  @spec release_tag(t(), [{:include_pre_release, boolean() | nil}]) :: Dagger.GitRef.t() | nil
+  @spec release_tag(t(), [{:include_pre_release, boolean()}]) :: Dagger.GitRef.t() | nil
   def release_tag(%__MODULE__{} = git_commit, optional_args \\ []) do
     query_builder =
       git_commit.query_builder
@@ -192,11 +210,8 @@ defmodule Dagger.GitCommit do
   @doc """
   The filesystem tree at this commit.
   """
-  @spec tree(t(), [
-          {:discard_git_dir, boolean() | nil},
-          {:depth, integer() | nil},
-          {:include_tags, boolean() | nil}
-        ]) :: Dagger.Directory.t()
+  @spec tree(t(), [{:discard_git_dir, boolean()}, {:depth, integer()}, {:include_tags, boolean()}]) ::
+          Dagger.Directory.t()
   def tree(%__MODULE__{} = git_commit, optional_args \\ []) do
     query_builder =
       git_commit.query_builder
@@ -210,6 +225,19 @@ defmodule Dagger.GitCommit do
       query_builder: query_builder,
       client: git_commit.client
     }
+  end
+
+  @doc """
+  The ID of the commit's Git tree object.
+
+  Commits with identical trees have identical contents and file modes.
+  """
+  @spec tree_sha(t()) :: {:ok, String.t()} | {:error, term()}
+  def tree_sha(%__MODULE__{} = git_commit) do
+    query_builder =
+      git_commit.query_builder |> QB.select("treeSha")
+
+    Client.execute(git_commit.client, query_builder)
   end
 end
 

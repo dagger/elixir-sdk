@@ -25,9 +25,7 @@ module = "dagger-dang-sdk"
 
 [sdks.dang.scopes.".dagger/modules/dev"]
 is-module = true
+clients = ["."]
 
 [sdks.dang.scopes.codegen]
-is-module = true
-
-[sdks.elixir.scopes."bench/commands/mods/bench"]
 is-module = true

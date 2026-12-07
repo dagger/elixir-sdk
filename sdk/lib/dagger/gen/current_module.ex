@@ -10,22 +10,21 @@ defmodule Dagger.CurrentModule do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
-  Treat the currently executing module as an SDK installed in the given workspace, exposing the modules and clients it manages.
+  The module's context directory loaded into the engine (plus any generated code that may have been created).
 
-  Errors if the current module is not installed as an SDK in this workspace.
+  It holds the module's source code and every other file the engine loaded for the module, at their paths relative to the context root. Use sourceSubpath to locate the source code in it.
   """
-  @spec as_sdk(t(), Dagger.Workspace.t()) :: Dagger.CurrentModuleAsSDK.t()
-  def as_sdk(%__MODULE__{} = current_module, workspace) do
+  @spec context_directory(t()) :: Dagger.Directory.t()
+  def context_directory(%__MODULE__{} = current_module) do
     query_builder =
-      current_module.query_builder |> QB.select("asSDK", workspace: Dagger.ID.id!(workspace))
+      current_module.query_builder |> QB.select("contextDirectory")
 
-    %Dagger.CurrentModuleAsSDK{
+    %Dagger.Directory{
       query_builder: query_builder,
       client: current_module.client
     }
@@ -68,18 +67,22 @@ defmodule Dagger.CurrentModule do
   end
 
   @doc """
-  Return all generators defined by the module
+  The Git ref of the module's source: the resolved commit of a Git source, or the HEAD of the repository that contains a local source. Null for a Directory source, or a local source outside a Git repository.
 
-  > #### Experimental {: .warning}
-  >
-  > "This API is highly experimental and may be removed or replaced entirely."
+  Its asRepository pins HEAD to that commit. For a local source, the repository holds the whole checkout, including files the module does not load, so asRepository.uncommitted lists the uncommitted changes of the whole checkout.
+
+  For a Git source loaded from a private remote, asRepository and tree are read without the credentials of the client that loaded the module and may fail to authenticate; commitSha needs none.
+
+  A local repository is read when this field is first selected for a module load, not when the module loads: a file changed in between can differ from the module's contextDirectory.
+
+  A function result cached across sessions is not recomputed when the repository changes: use the PER_SESSION or NEVER cache policy for a function that returns what it reads from this field.
   """
-  @spec generators(t(), [{:include, [String.t()]}]) :: Dagger.GeneratorGroup.t()
-  def generators(%__MODULE__{} = current_module, optional_args \\ []) do
+  @spec git_ref(t()) :: Dagger.GitRef.t() | nil
+  def git_ref(%__MODULE__{} = current_module) do
     query_builder =
-      current_module.query_builder |> QB.select("generators", include: optional_args[:include])
+      current_module.query_builder |> QB.select("gitRef")
 
-    %Dagger.GeneratorGroup{
+    %Dagger.GitRef{
       query_builder: query_builder,
       client: current_module.client
     }
@@ -108,6 +111,26 @@ defmodule Dagger.CurrentModule do
   end
 
   @doc """
+  The names the engine gives this module's own declarations: the same as its source's ModuleSource.naming, for module runtimes, which have no ModuleSource.
+
+  It answers for the module under its own name (ModuleSource.moduleName), by the naming rules of the version the module is named by. A workspace or toolchain that loads the module under another name namespaces its types under that name instead, which this doesn't reflect.
+
+  > #### Experimental {: .warning}
+  >
+  > Identifier casing APIs are likely to change.
+  """
+  @spec naming(t()) :: Dagger.ModuleNaming.t()
+  def naming(%__MODULE__{} = current_module) do
+    query_builder =
+      current_module.query_builder |> QB.select("naming")
+
+    %Dagger.ModuleNaming{
+      query_builder: query_builder,
+      client: current_module.client
+    }
+  end
+
+  @doc """
   The directory containing the module's source code loaded into the engine (plus any generated code that may have been created).
   """
   @spec source(t()) :: Dagger.Directory.t()
@@ -122,14 +145,25 @@ defmodule Dagger.CurrentModule do
   end
 
   @doc """
+  The path to the directory containing the module's source code, relative to the context directory.
+  """
+  @spec source_subpath(t()) :: {:ok, String.t()} | {:error, term()}
+  def source_subpath(%__MODULE__{} = current_module) do
+    query_builder =
+      current_module.query_builder |> QB.select("sourceSubpath")
+
+    Client.execute(current_module.client, query_builder)
+  end
+
+  @doc """
   Load a directory from the module's scratch working directory, including any changes that may have been made to it during module function execution.
   """
   @spec workdir(t(), String.t(), [
           {:exclude, [String.t()]},
           {:include, [String.t()]},
-          {:gitignore, boolean() | nil}
+          {:gitignore, boolean()}
         ]) :: Dagger.Directory.t()
-  def workdir(%__MODULE__{} = current_module, path, optional_args \\ []) do
+  def workdir(%__MODULE__{} = current_module, path, optional_args \\ []) when is_binary(path) do
     query_builder =
       current_module.query_builder
       |> QB.select("workdir",
@@ -149,7 +183,7 @@ defmodule Dagger.CurrentModule do
   Load a file from the module's scratch working directory, including any changes that may have been made to it during module function execution.Load a file from the module's scratch working directory, including any changes that may have been made to it during module function execution.
   """
   @spec workdir_file(t(), String.t()) :: Dagger.File.t()
-  def workdir_file(%__MODULE__{} = current_module, path) do
+  def workdir_file(%__MODULE__{} = current_module, path) when is_binary(path) do
     query_builder =
       current_module.query_builder |> QB.select("workdirFile", path: path)
 

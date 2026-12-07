@@ -13,44 +13,17 @@ defmodule Dagger.Module do
   @derive Dagger.Sync
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
-  Return the check defined by the module with the given name. Must match to exactly one check.
-
-  > #### Experimental {: .warning}
-  >
-  > "This API is highly experimental and may be removed or replaced entirely."
+  The source used to resolve contextual files and directories, when different from source.
   """
-  @spec check(t(), String.t()) :: Dagger.Check.t()
-  def check(%__MODULE__{} = module, name) do
+  @spec context_source(t()) :: Dagger.ModuleSource.t() | nil
+  def context_source(%__MODULE__{} = module) do
     query_builder =
-      module.query_builder |> QB.select("check", name: name)
+      module.query_builder |> QB.select("contextSource")
 
-    %Dagger.Check{
-      query_builder: query_builder,
-      client: module.client
-    }
-  end
-
-  @doc """
-  Return all checks defined by the module
-
-  > #### Experimental {: .warning}
-  >
-  > "This API is highly experimental and may be removed or replaced entirely."
-  """
-  @spec checks(t(), [{:include, [String.t()]}, {:no_generate, boolean() | nil}]) ::
-          Dagger.CheckGroup.t()
-  def checks(%__MODULE__{} = module, optional_args \\ []) do
-    query_builder =
-      module.query_builder
-      |> QB.select("checks",
-        include: optional_args[:include],
-        noGenerate: optional_args[:no_generate]
-      )
-
-    %Dagger.CheckGroup{
+    %Dagger.ModuleSource{
       query_builder: query_builder,
       client: module.client
     }
@@ -126,42 +99,6 @@ defmodule Dagger.Module do
   end
 
   @doc """
-  Return the generator defined by the module with the given name. Must match to exactly one generator.
-
-  > #### Experimental {: .warning}
-  >
-  > "This API is highly experimental and may be removed or replaced entirely."
-  """
-  @spec generator(t(), String.t()) :: Dagger.Generator.t()
-  def generator(%__MODULE__{} = module, name) do
-    query_builder =
-      module.query_builder |> QB.select("generator", name: name)
-
-    %Dagger.Generator{
-      query_builder: query_builder,
-      client: module.client
-    }
-  end
-
-  @doc """
-  Return all generators defined by the module
-
-  > #### Experimental {: .warning}
-  >
-  > "This API is highly experimental and may be removed or replaced entirely."
-  """
-  @spec generators(t(), [{:include, [String.t()]}]) :: Dagger.GeneratorGroup.t()
-  def generators(%__MODULE__{} = module, optional_args \\ []) do
-    query_builder =
-      module.query_builder |> QB.select("generators", include: optional_args[:include])
-
-    %Dagger.GeneratorGroup{
-      query_builder: query_builder,
-      client: module.client
-    }
-  end
-
-  @doc """
   A unique identifier for this Module.
   """
   @spec id(t()) :: {:ok, String.t()} | {:error, term()}
@@ -204,7 +141,7 @@ defmodule Dagger.Module do
   @spec introspection_schema_json(t()) :: Dagger.File.t()
   def introspection_schema_json(%__MODULE__{} = module) do
     query_builder =
-      module.query_builder |> QB.select("introspectionSchemaJSON")
+      module.query_builder |> QB.select("introspectionSchemaJson")
 
     %Dagger.File{
       query_builder: query_builder,
@@ -278,13 +215,17 @@ defmodule Dagger.Module do
 
   Note: this can only be called once per session. In the future, it could return a stream or service to remove the side effect.
   """
-  @spec serve(t(), [{:include_dependencies, boolean() | nil}, {:entrypoint, boolean() | nil}]) ::
-          :ok | {:error, term()}
+  @spec serve(t(), [
+          {:include_dependencies, boolean()},
+          {:main, boolean()},
+          {:entrypoint, boolean()}
+        ]) :: :ok | {:error, term()}
   def serve(%__MODULE__{} = module, optional_args \\ []) do
     query_builder =
       module.query_builder
       |> QB.select("serve",
         includeDependencies: optional_args[:include_dependencies],
+        main: optional_args[:main],
         entrypoint: optional_args[:entrypoint]
       )
 
@@ -292,24 +233,6 @@ defmodule Dagger.Module do
       {:ok, _} -> :ok
       error -> error
     end
-  end
-
-  @doc """
-  Return all services defined by the module
-
-  > #### Experimental {: .warning}
-  >
-  > "This API is highly experimental and may be removed or replaced entirely."
-  """
-  @spec services(t(), [{:include, [String.t()]}]) :: Dagger.UpGroup.t()
-  def services(%__MODULE__{} = module, optional_args \\ []) do
-    query_builder =
-      module.query_builder |> QB.select("services", include: optional_args[:include])
-
-    %Dagger.UpGroup{
-      query_builder: query_builder,
-      client: module.client
-    }
   end
 
   @doc """
@@ -364,7 +287,7 @@ defmodule Dagger.Module do
   Retrieves the module with the given description
   """
   @spec with_description(t(), String.t()) :: Dagger.Module.t()
-  def with_description(%__MODULE__{} = module, description) do
+  def with_description(%__MODULE__{} = module, description) when is_binary(description) do
     query_builder =
       module.query_builder |> QB.select("withDescription", description: description)
 
@@ -378,7 +301,7 @@ defmodule Dagger.Module do
   This module plus the given Enum type and associated values
   """
   @spec with_enum(t(), Dagger.TypeDef.t()) :: Dagger.Module.t()
-  def with_enum(%__MODULE__{} = module, enum) do
+  def with_enum(%__MODULE__{} = module, %Dagger.TypeDef{} = enum) do
     query_builder =
       module.query_builder |> QB.select("withEnum", enum: Dagger.ID.id!(enum))
 
@@ -392,7 +315,7 @@ defmodule Dagger.Module do
   This module plus the given Interface type and associated functions
   """
   @spec with_interface(t(), Dagger.TypeDef.t()) :: Dagger.Module.t()
-  def with_interface(%__MODULE__{} = module, iface) do
+  def with_interface(%__MODULE__{} = module, %Dagger.TypeDef{} = iface) do
     query_builder =
       module.query_builder |> QB.select("withInterface", iface: Dagger.ID.id!(iface))
 
@@ -406,7 +329,7 @@ defmodule Dagger.Module do
   This module plus the given Object type and associated functions.
   """
   @spec with_object(t(), Dagger.TypeDef.t()) :: Dagger.Module.t()
-  def with_object(%__MODULE__{} = module, object) do
+  def with_object(%__MODULE__{} = module, %Dagger.TypeDef{} = object) do
     query_builder =
       module.query_builder |> QB.select("withObject", object: Dagger.ID.id!(object))
 

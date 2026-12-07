@@ -10,18 +10,31 @@ defmodule Dagger.WorkspaceModule do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
+  @deprecated """
+  Use main.
+  """
   @doc """
-  Whether the module is the workspace entrypoint (functions aliased to Query root).
+  Compatibility alias for main.
   """
   @spec entrypoint(t()) :: {:ok, boolean()} | {:error, term()}
   def entrypoint(%__MODULE__{} = workspace_module) do
     query_builder =
       workspace_module.query_builder |> QB.select("entrypoint")
+
+    Client.execute(workspace_module.client, query_builder)
+  end
+
+  @doc """
+  List the functions of this module's main object, in GraphQL field form.
+  """
+  @spec functions(t()) :: {:ok, [String.t()]} | {:error, term()}
+  def functions(%__MODULE__{} = workspace_module) do
+    query_builder =
+      workspace_module.query_builder |> QB.select("functions")
 
     Client.execute(workspace_module.client, query_builder)
   end
@@ -33,6 +46,17 @@ defmodule Dagger.WorkspaceModule do
   def id(%__MODULE__{} = workspace_module) do
     query_builder =
       workspace_module.query_builder |> QB.select("id")
+
+    Client.execute(workspace_module.client, query_builder)
+  end
+
+  @doc """
+  Whether the module is the workspace main (functions aliased to Query root).
+  """
+  @spec main(t()) :: {:ok, boolean()} | {:error, term()}
+  def main(%__MODULE__{} = workspace_module) do
+    query_builder =
+      workspace_module.query_builder |> QB.select("main")
 
     Client.execute(workspace_module.client, query_builder)
   end

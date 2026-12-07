@@ -12,5 +12,7 @@ defmodule Dagger.PortForward do
           protocol: Dagger.NetworkProtocol.t() | nil
         }
 
+  @enforce_keys [:backend]
+
   defstruct [:backend, :frontend, :protocol]
 end

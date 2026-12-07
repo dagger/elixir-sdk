@@ -13,7 +13,7 @@ defmodule Dagger.Changeset do
   @derive Dagger.Sync
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   Files and directories that were added in the newer directory.
@@ -94,11 +94,28 @@ defmodule Dagger.Changeset do
   Applies the diff represented by this changeset to a path on the host.
   """
   @spec export(t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def export(%__MODULE__{} = changeset, path) do
+  def export(%__MODULE__{} = changeset, path) when is_binary(path) do
     query_builder =
       changeset.query_builder |> QB.select("export", path: path)
 
     Client.execute(changeset.client, query_builder)
+  end
+
+  @doc """
+  Select changes matching the supplied glob patterns, preserving their original baseline.
+
+  Includes additions, modifications, and deletions. Selecting only one side of a rename yields an addition or deletion.
+  """
+  @spec filter(t(), [{:include, [String.t()]}, {:exclude, [String.t()]}]) :: Dagger.Changeset.t()
+  def filter(%__MODULE__{} = changeset, optional_args \\ []) do
+    query_builder =
+      changeset.query_builder
+      |> QB.select("filter", include: optional_args[:include], exclude: optional_args[:exclude])
+
+    %Dagger.Changeset{
+      query_builder: query_builder,
+      client: changeset.client
+    }
   end
 
   @doc """
@@ -185,9 +202,13 @@ defmodule Dagger.Changeset do
   By default the operation will fail in case of conflicts, for instance a file modified in both changesets. The behavior can be adjusted using onConflict argument
   """
   @spec with_changeset(t(), Dagger.Changeset.t(), [
-          {:on_conflict, Dagger.ChangesetMergeConflict.t() | nil}
+          {:on_conflict, Dagger.ChangesetMergeConflict.t()}
         ]) :: Dagger.Changeset.t()
-  def with_changeset(%__MODULE__{} = changeset, changes, optional_args \\ []) do
+  def with_changeset(
+        %__MODULE__{} = changeset,
+        %Dagger.Changeset{} = changes,
+        optional_args \\ []
+      ) do
     query_builder =
       changeset.query_builder
       |> QB.select("withChangeset",
@@ -208,13 +229,17 @@ defmodule Dagger.Changeset do
 
   Only FAIL and FAIL_EARLY conflict strategies are supported (octopus merge cannot use -X ours/theirs).
   """
-  @spec with_changesets(t(), [String.t()], [
-          {:on_conflict, Dagger.ChangesetsMergeConflict.t() | nil}
+  @spec with_changesets(t(), [Dagger.Changeset.t()], [
+          {:on_conflict, Dagger.ChangesetsMergeConflict.t()}
         ]) :: Dagger.Changeset.t()
-  def with_changesets(%__MODULE__{} = changeset, changes, optional_args \\ []) do
+  def with_changesets(%__MODULE__{} = changeset, changes, optional_args \\ [])
+      when is_list(changes) do
     query_builder =
       changeset.query_builder
-      |> QB.select("withChangesets", changes: changes, onConflict: optional_args[:on_conflict])
+      |> QB.select("withChangesets",
+        changes: Enum.map(changes, &Dagger.ID.id!/1),
+        onConflict: optional_args[:on_conflict]
+      )
 
     %Dagger.Changeset{
       query_builder: query_builder,

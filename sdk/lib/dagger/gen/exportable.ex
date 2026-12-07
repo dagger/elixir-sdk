@@ -12,13 +12,12 @@ defmodule Dagger.Exportable do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @spec export(t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def export(%__MODULE__{} = exportable, path) do
+  def export(%__MODULE__{} = exportable, path) when is_binary(path) do
     query_builder =
       exportable.query_builder |> QB.select("export", path: path)
 

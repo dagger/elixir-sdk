@@ -10,15 +10,14 @@ defmodule Dagger.Stat do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
   file type
   """
-  @spec file_type(t()) :: Dagger.FileType.t() | nil
+  @spec file_type(t()) :: {:ok, Dagger.FileType.t() | nil} | {:error, term()}
   def file_type(%__MODULE__{} = stat) do
     query_builder =
       stat.query_builder |> QB.select("fileType")

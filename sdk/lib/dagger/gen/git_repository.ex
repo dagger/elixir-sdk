@@ -10,15 +10,16 @@ defmodule Dagger.GitRepository do
   alias Dagger.Core.QueryBuilder, as: QB
 
   @derive Dagger.ID
-
   defstruct [:query_builder, :client, :id]
 
-  @type t() :: %__MODULE__{}
+  @type t() :: %__MODULE__{query_builder: QB.t(), client: Client.t(), id: String.t() | nil}
 
   @doc """
-  Creates a synthetic workspace from this git repository.
+  Creates a synthetic workspace from this repository's HEAD and uncommitted file changes.
+
+  Pending changes are applied at the repository root. The staging split is not preserved. The source repository is not modified.
   """
-  @spec as_workspace(t(), [{:cwd, String.t() | nil}]) :: Dagger.Workspace.t()
+  @spec as_workspace(t(), [{:cwd, String.t()}]) :: Dagger.Workspace.t()
   def as_workspace(%__MODULE__{} = git_repository, optional_args \\ []) do
     query_builder =
       git_repository.query_builder |> QB.select("asWorkspace", cwd: optional_args[:cwd])
@@ -32,10 +33,11 @@ defmodule Dagger.GitRepository do
   @doc """
   Returns details of a branch.
   """
-  @spec branch(t(), String.t()) :: Dagger.GitRef.t()
-  def branch(%__MODULE__{} = git_repository, name) do
+  @spec branch(t(), String.t(), [{:no_lock, boolean()}]) :: Dagger.GitRef.t()
+  def branch(%__MODULE__{} = git_repository, name, optional_args \\ []) when is_binary(name) do
     query_builder =
-      git_repository.query_builder |> QB.select("branch", name: name)
+      git_repository.query_builder
+      |> QB.select("branch", name: name, noLock: optional_args[:no_lock])
 
     %Dagger.GitRef{
       query_builder: query_builder,
@@ -55,10 +57,28 @@ defmodule Dagger.GitRepository do
   end
 
   @doc """
+  Pack the given refs and the objects needed to reconstruct them into a Git bundle.
+  """
+  @spec bundle(t(), [String.t()], [{:base, Dagger.GitRef.t()}]) :: Dagger.GitBundle.t()
+  def bundle(%__MODULE__{} = git_repository, refs, optional_args \\ []) when is_list(refs) do
+    query_builder =
+      git_repository.query_builder
+      |> QB.select("bundle",
+        refs: refs,
+        base: if(optional_args[:base], do: Dagger.ID.id!(optional_args[:base]), else: nil)
+      )
+
+    %Dagger.GitBundle{
+      query_builder: query_builder,
+      client: git_repository.client
+    }
+  end
+
+  @doc """
   Returns details of a commit.
   """
   @spec commit(t(), String.t()) :: Dagger.GitCommit.t()
-  def commit(%__MODULE__{} = git_repository, id) do
+  def commit(%__MODULE__{} = git_repository, id) when is_binary(id) do
     query_builder =
       git_repository.query_builder |> QB.select("commit", id: id)
 
@@ -69,12 +89,28 @@ defmodule Dagger.GitRepository do
   end
 
   @doc """
+  Return the sole remote, otherwise origin, otherwise the selected branch's upstream remote, otherwise null.
+
+  Frozen workspaces retain their captured upstream selection. Does not contact remote servers.
+  """
+  @spec default_remote(t()) :: Dagger.GitRemote.t() | nil
+  def default_remote(%__MODULE__{} = git_repository) do
+    query_builder =
+      git_repository.query_builder |> QB.select("defaultRemote")
+
+    %Dagger.GitRemote{
+      query_builder: query_builder,
+      client: git_repository.client
+    }
+  end
+
+  @doc """
   Returns details for HEAD.
   """
-  @spec head(t()) :: Dagger.GitRef.t()
-  def head(%__MODULE__{} = git_repository) do
+  @spec head(t(), [{:no_lock, boolean()}]) :: Dagger.GitRef.t()
+  def head(%__MODULE__{} = git_repository, optional_args \\ []) do
     query_builder =
-      git_repository.query_builder |> QB.select("head")
+      git_repository.query_builder |> QB.select("head", noLock: optional_args[:no_lock])
 
     %Dagger.GitRef{
       query_builder: query_builder,
@@ -94,12 +130,15 @@ defmodule Dagger.GitRepository do
   end
 
   @doc """
-  Returns details for the latest semver tag.
+  Return the latest stable release tag, falling back to HEAD when no release exists.
+
+  Release selection accepts an optional "v" prefix, incomplete versions, and zero-padded numeric components. This operation is pinned unless noLock is enabled.
   """
-  @spec latest_version(t()) :: Dagger.GitRef.t()
-  def latest_version(%__MODULE__{} = git_repository) do
+  @spec latest(t(), [{:version, String.t()}, {:no_lock, boolean()}]) :: Dagger.GitRef.t()
+  def latest(%__MODULE__{} = git_repository, optional_args \\ []) do
     query_builder =
-      git_repository.query_builder |> QB.select("latestVersion")
+      git_repository.query_builder
+      |> QB.select("latest", version: optional_args[:version], noLock: optional_args[:no_lock])
 
     %Dagger.GitRef{
       query_builder: query_builder,
@@ -110,10 +149,11 @@ defmodule Dagger.GitRepository do
   @doc """
   Returns details of a ref.
   """
-  @spec ref(t(), String.t()) :: Dagger.GitRef.t()
-  def ref(%__MODULE__{} = git_repository, name) do
+  @spec ref(t(), String.t(), [{:no_lock, boolean()}]) :: Dagger.GitRef.t()
+  def ref(%__MODULE__{} = git_repository, name, optional_args \\ []) when is_binary(name) do
     query_builder =
-      git_repository.query_builder |> QB.select("ref", name: name)
+      git_repository.query_builder
+      |> QB.select("ref", name: name, noLock: optional_args[:no_lock])
 
     %Dagger.GitRef{
       query_builder: query_builder,
@@ -122,12 +162,49 @@ defmodule Dagger.GitRepository do
   end
 
   @doc """
+  Look up a remote by name. Fails when the remote does not exist.
+  """
+  @spec remote(t(), String.t()) :: Dagger.GitRemote.t()
+  def remote(%__MODULE__{} = git_repository, name) when is_binary(name) do
+    query_builder =
+      git_repository.query_builder |> QB.select("remote", name: name)
+
+    %Dagger.GitRemote{
+      query_builder: query_builder,
+      client: git_repository.client
+    }
+  end
+
+  @doc """
+  List this repository's named remotes, with registered remotes overriding configured ones. Does not contact remote servers.
+  """
+  @spec remotes(t()) :: {:ok, [Dagger.GitRemote.t()]} | {:error, term()}
+  def remotes(%__MODULE__{} = git_repository) do
+    query_builder =
+      git_repository.query_builder |> QB.select("remotes") |> QB.select_fields(["id"])
+
+    with {:ok, items} <- Client.execute(git_repository.client, query_builder) do
+      {:ok,
+       for %{"id" => id} <- items do
+         %Dagger.GitRemote{
+           query_builder:
+             QB.query()
+             |> QB.select("node", id: id)
+             |> QB.inline_fragment("GitRemote"),
+           client: git_repository.client
+         }
+       end}
+    end
+  end
+
+  @doc """
   Returns details of a tag.
   """
-  @spec tag(t(), String.t()) :: Dagger.GitRef.t()
-  def tag(%__MODULE__{} = git_repository, name) do
+  @spec tag(t(), String.t(), [{:no_lock, boolean()}]) :: Dagger.GitRef.t()
+  def tag(%__MODULE__{} = git_repository, name, optional_args \\ []) when is_binary(name) do
     query_builder =
-      git_repository.query_builder |> QB.select("tag", name: name)
+      git_repository.query_builder
+      |> QB.select("tag", name: name, noLock: optional_args[:no_lock])
 
     %Dagger.GitRef{
       query_builder: query_builder,
@@ -169,6 +246,71 @@ defmodule Dagger.GitRepository do
       git_repository.query_builder |> QB.select("url")
 
     Client.execute(git_repository.client, query_builder)
+  end
+
+  @doc """
+  Import a Git bundle after fetching and verifying all of its prerequisites.
+  """
+  @spec with_bundle(t(), Dagger.GitBundle.t(), [{:prerequisite_ref, String.t()}]) ::
+          Dagger.GitRepository.t()
+  def with_bundle(
+        %__MODULE__{} = git_repository,
+        %Dagger.GitBundle{} = bundle,
+        optional_args \\ []
+      ) do
+    query_builder =
+      git_repository.query_builder
+      |> QB.select("withBundle",
+        bundle: Dagger.ID.id!(bundle),
+        prerequisiteRef: optional_args[:prerequisite_ref]
+      )
+
+    %Dagger.GitRepository{
+      query_builder: query_builder,
+      client: git_repository.client
+    }
+  end
+
+  @doc """
+  Replace this repository's storage with the supplied self-contained Git repository, retaining its logical URL and push destinations.
+
+  Accepts a whole checkout (including .git and pending file edits), .git contents, or a bare repository. Does not initialize a repository, merge histories, or modify either input.
+
+  The receiver's logical routing wins over the supplied Git configuration; that configuration is not rewritten. Use Directory.asGit to open the supplied repository without retaining the receiver's routing.
+
+  When the receiver is a remote repository (or was derived from one), that remote is retained with its authentication: refs the supplied storage does not contain resolve through it.
+  """
+  @spec with_contents(t(), Dagger.Directory.t()) :: Dagger.GitRepository.t()
+  def with_contents(%__MODULE__{} = git_repository, %Dagger.Directory{} = directory) do
+    query_builder =
+      git_repository.query_builder
+      |> QB.select("withContents", directory: Dagger.ID.id!(directory))
+
+    %Dagger.GitRepository{
+      query_builder: query_builder,
+      client: git_repository.client
+    }
+  end
+
+  @doc """
+  Register a named remote on this repository, replacing any registered remote of the same name.
+
+  Registered remotes are recorded in checkouts materialized from this repository (GitRef.tree, Workspace.git.directory), so remote-aware tooling like gh can resolve and fetch from them. The origin remote also routes push when no explicit destination is passed: its push URL, or its URL, becomes the default destination.
+
+  Routing metadata only, never a credential grant: pushes still authenticate with the caller's own credentials and require approval as usual.
+  """
+  @spec with_remote(t(), String.t(), String.t(), [{:push_url, String.t()}]) ::
+          Dagger.GitRepository.t()
+  def with_remote(%__MODULE__{} = git_repository, name, url, optional_args \\ [])
+      when is_binary(name) and is_binary(url) do
+    query_builder =
+      git_repository.query_builder
+      |> QB.select("withRemote", name: name, url: url, pushUrl: optional_args[:push_url])
+
+    %Dagger.GitRepository{
+      query_builder: query_builder,
+      client: git_repository.client
+    }
   end
 end
 

@@ -173,6 +173,24 @@ type E2e {
   }
 
   """
+  A type written through an alias, with `as:`, or as `__MODULE__.t()` names
+  the module it refers to, in arguments, return types and fields.
+  """
+  pub aliasedTypesCheck(ws: Workspace!): Void @check {
+    let aliased = fixture(ws, "aliased-types")
+
+    aliased.assertJsonString(["child", "message"], "Hello from Child", "an aliased return type should name the module's object")
+    aliased.assertJsonString(
+      ["with-level", "--level", "HIGH", "level"],
+      "HIGH",
+      "an aliased enum argument and field, and a __MODULE__ return type, should round-trip",
+    )
+    aliased.assertJsonString(["entries"], "aliased_types/ aliased_types.ex", "a core type aliased with as: should take its default_path")
+    aliased.call(["nothing"])
+    null
+  }
+
+  """
   `init` accepts constructor arguments.
   """
   pub constructorArgCheck(ws: Workspace!): Void @check {

@@ -50,6 +50,15 @@ defmodule Dagger.Mod.Object do
      `Dagger.Directory.t()`, etc.).
   8. Any module that declares `use Dagger.Mod.Object` or `use Dagger.Mod.Enum`.
 
+  A module type may be written through an alias, or as `__MODULE__.t()`, in
+  both arguments and the return type:
+
+      alias Dagger.Void
+
+      defn hello() :: Void.t() do
+        # ...
+      end
+
   The function also support documentation by using Elixir standard documentation,
   `@doc`.
 
@@ -353,7 +362,7 @@ defmodule Dagger.Mod.Object do
   See `defn/4` to configure the declared function.
   """
   defmacro defn(call, do: block) do
-    build(call, nil, [], block)
+    build(call, nil, [], block, __CALLER__)
   end
 
   @doc """
@@ -374,11 +383,11 @@ defmodule Dagger.Mod.Object do
   See `defn/4` for both at once, and for what each flag and option means.
   """
   defmacro defn(call, flag, do: block) when is_atom(flag) do
-    build(call, flag, [], block)
+    build(call, flag, [], block, __CALLER__)
   end
 
   defmacro defn(call, opts, do: block) do
-    build(call, nil, opts, block)
+    build(call, nil, opts, block, __CALLER__)
   end
 
   @doc """
@@ -450,16 +459,16 @@ defmodule Dagger.Mod.Object do
   than a callable function.
   """
   defmacro defn(call, flag, opts, do: block) do
-    build(call, flag, opts, block)
+    build(call, flag, opts, block, __CALLER__)
   end
 
   # Builds the AST for every `defn` arity. This runs at expansion time, so any
   # flag or option error is raised against the `defn` call site.
-  defp build(call, flag, opts, block) do
+  defp build(call, flag, opts, block, env) do
     {name, args, return} = extract_call(call)
     has_self? = is_tuple(args)
-    arg_defs = compile_args(args)
-    return_def = compile_typespec!(return)
+    arg_defs = compile_args(args, env)
+    return_def = compile_typespec!(return, env)
     fun_opts = Options.normalize!(flag, opts, name)
     :ok = Options.validate_signature!(fun_opts, name, arg_defs, return_def)
 
@@ -506,7 +515,7 @@ defmodule Dagger.Mod.Object do
   Declare a field.
   """
   defmacro field(name, type, opts \\ []) do
-    type = compile_typespec!(type)
+    type = compile_typespec!(type, __CALLER__)
     optional? = match?({:optional, _}, type)
     doc = opts[:doc]
     deprecated = opts[:deprecated]
@@ -550,16 +559,29 @@ defmodule Dagger.Mod.Object do
     {name, {self, args}}
   end
 
-  defp compile_args({_, args}) do
-    compile_args(args)
+  defp compile_args({_, args}, env) do
+    compile_args(args, env)
   end
 
-  defp compile_args(args) do
+  defp compile_args(args, env) do
     for {name, spec} <- args do
-      type = compile_typespec!(spec)
+      type = compile_typespec!(spec, env)
       meta = spec |> extract_options() |> Keyword.put(:type, type)
       {name, Meta.validate!(meta)}
     end
+  end
+
+  # Resolves the module of every remote type against the caller, so a type
+  # written through an alias (`alias Dagger.Void` then `Void.t()`) or as
+  # `__MODULE__.t()` names the module it refers to.
+  defp compile_typespec!(spec, env) do
+    spec
+    |> Macro.prewalk(fn
+      {:__aliases__, _, _} = alias -> Macro.expand(alias, env)
+      {:__MODULE__, _, ctx} = module when is_atom(ctx) -> Macro.expand(module, env)
+      node -> node
+    end)
+    |> compile_typespec!()
   end
 
   defp compile_typespec!({:integer, _, []}), do: :integer
@@ -578,16 +600,6 @@ defmodule Dagger.Mod.Object do
 
   ## Optional
 
-  defp compile_typespec!(
-         {{{:., _,
-            [
-              {:__aliases__, _, [_type]},
-              :t
-            ]}, _, []} = type, [default: _default_value]}
-       ) do
-    {:optional, compile_typespec!(type)}
-  end
-
   defp compile_typespec!({:|, _, [type, nil]}) do
     {:optional, compile_typespec!(type)}
   end
@@ -602,19 +614,9 @@ defmodule Dagger.Mod.Object do
 
   defp compile_typespec!({:binary, _, []}), do: :string
 
-  defp compile_typespec!(
-         {{:., _,
-           [
-             {:__aliases__, _, [:String]},
-             :t
-           ]}, _, []}
-       ) do
-    :string
-  end
+  defp compile_typespec!({{:., _, [String, :t]}, _, []}), do: :string
 
-  defp compile_typespec!({{:., _, [{:__aliases__, _, module}, :t]}, _, []}) do
-    Module.concat(module)
-  end
+  defp compile_typespec!({{:., _, [module, :t]}, _, []}) when is_atom(module), do: module
 
   defp compile_typespec!(unsupported_type) do
     raise ArgumentError, "type `#{Macro.to_string(unsupported_type)}` is not supported"

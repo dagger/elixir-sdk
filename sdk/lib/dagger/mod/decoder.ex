@@ -58,7 +58,9 @@ defmodule Dagger.Mod.Decoder do
   defp cast(nil, {:optional, _type}, _dag), do: {:ok, nil}
   defp cast(value, {:optional, type}, dag), do: cast(value, type, dag)
 
-  defp cast(value, module, dag) when (is_map(value) or is_binary(value)) and is_atom(module) do
+  defp cast(value, module, dag)
+       when (is_map(value) or is_binary(value)) and is_atom(module) and
+              module not in [:integer, :float, :boolean, :string] do
     Code.ensure_loaded!(module)
 
     case module.__kind__() do
@@ -70,20 +72,29 @@ defmodule Dagger.Mod.Decoder do
         end
 
       :enum ->
-        if function_exported?(module, :__enum__, 2) do
-          {:ok, module.__enum__(:key, value)}
-        else
-          {:ok, value}
-        end
+        to_enum(value, module)
 
       :scalar ->
         {:ok, value}
     end
   end
 
-  defp cast(value, type, _) do
+  defp cast(value, type, _), do: cast_error(value, type)
+
+  defp cast_error(value, type) do
     {:error, "Cannot cast value #{inspect(value)} to type #{inspect(type)}."}
   end
+
+  # The engine names an enum member by its key, for an enum of the module and
+  # of the API alike.
+  defp to_enum(name, module) when is_binary(name) do
+    case Enum.find(Dagger.Mod.Enum.keys(module), &(Atom.to_string(&1) == name)) do
+      nil -> cast_error(name, module)
+      key -> {:ok, key}
+    end
+  end
+
+  defp to_enum(value, module), do: cast_error(value, module)
 
   # An object from the API arrives as its id, and is loaded back through `node`.
   defp to_struct(id, module, dag) when is_binary(id) do

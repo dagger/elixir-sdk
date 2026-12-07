@@ -96,13 +96,42 @@ defmodule Dagger.Mod.CodecPropertyTest do
 
   # Any term the encoder might be handed by a function.
   defp any_term do
-    one_of([json_term(), typed_value() |> map(&elem(&1, 1)), atom(:alphanumeric)])
+    one_of([
+      json_term(),
+      typed_value() |> map(&elem(&1, 1)),
+      atom(:alphanumeric),
+      loose_object()
+    ])
+  end
+
+  # An object whose fields hold anything, of the declared type or not.
+  defp loose_object do
+    gen all(
+          module <- member_of([CodecLeaf, CodecNode]),
+          fields <- fixed_list(Enum.map(module.__object__(:fields), &loose_field/1))
+        ) do
+      struct(module, fields)
+    end
+  end
+
+  defp loose_field({name, field_def}) do
+    term = one_of([json_term(), atom(:alphanumeric), value(field_def.type)])
+    map(term, &{name, &1})
   end
 
   property "the decoder answers ok or error for any document" do
     check all(type <- type(), term <- json_term(), max_runs: 1000) do
       assert {tag, _} = Decoder.decode(JSON.encode!(term), type, @dag)
       assert tag in [:ok, :error]
+    end
+  end
+
+  property "what the encoder accepts decodes back unchanged" do
+    check all(type <- type(), term <- any_term(), max_runs: 1000) do
+      case Encoder.validate_and_encode(term, type) do
+        {:ok, json} -> assert {:ok, ^term} = Decoder.decode(json, type, @dag), json
+        {:error, _} -> :ok
+      end
     end
   end
 
